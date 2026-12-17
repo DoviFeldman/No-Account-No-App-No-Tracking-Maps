@@ -78,7 +78,7 @@ jobs:
     name: Browser test ${{ matrix.region }} ${{ matrix.device }}
     needs: site
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -224,7 +224,7 @@ jobs:
     name: Live test ${{ matrix.region }} ${{ matrix.device }}
     needs: [site, deploy, live-files]
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:

@@ -96,15 +96,53 @@ Live site: https://dovifeldman.github.io/No-Account-No-App-No-Tracking-Maps/ (th
 - **Network watch:** every request is recorded. Address, store and landmark searches sent nothing online. A made-up word sent exactly one request to Photon, with no location in it.
 - **Live site:** the same tests run again on the real site after each update. The Android app gets the same fixes.
 
-## 5. Known limits
+## 5. v0.3: more cities (Chicago, NJ Shore, New York)
 
-- **Chicago only** for now, both directions and phone search.
+**What changed for you**
+- Three cities now have search and directions on your phone:
+  - **Chicago** (with Evanston, Oak Park and Cicero).
+  - **NJ Shore (Oakhurst–Deal):** Ocean Township (Oakhurst, Wanamassa), Deal, Interlaken, Allenhurst, Loch Arbour, Asbury Park, Ocean Grove, Neptune, Long Branch, Elberon, West Long Branch, Eatontown, Monmouth Beach.
+  - **New York:** all of Manhattan and all of Brooklyn, in one city. Hoboken and Jersey City across the river, and Queens, are left out (the area is drawn as an outline that follows the boroughs, not a rectangle).
+- The app picks the city from your GPS position and downloads **only that city**: the search file when you first tap the search box, the directions file when you first ask for a route. Nothing is downloaded at start, and other cities are never touched (the tests check this).
+- Menu ☰ → **City** lets you pick a city by hand (for planning a trip), and *Automatic* goes back to GPS.
+- Outside all cities the map still works and the app says where search and directions are available.
+- Search understands New York and New Jersey addresses: "350 5th Ave", "1 Wall St", "E 14th St", "Flatbush Ave", Brooklyn numbers, "Norwood Ave", "Route 35" (also "NJ-35", "Highway 35"), "Monmouth Rd".
+- **Bug fixed:** "1400 S Lake Shore Dr" used to find 1400 **N** Lake Shore Dr, and the benchmark counted it as right. Now search treats N/S/E/W as part of the address (a different direction is never offered as the answer), and the benchmark checks the direction too.
+
+**Sizes (what your phone downloads for one city)**
+
+| City | Search file | Directions file | Total |
+|---|---|---|---|
+| Chicago | 3.9 MB | 5.4 MB | 9.3 MB |
+| NJ Shore | 0.15 MB | 0.6 MB | 0.75 MB |
+| New York (Manhattan + Brooklyn) | 2.4 MB | 1.2 MB | 3.6 MB |
+
+New York fits easily under the 15 MB goal, so both boroughs are complete. NJ Shore is small because OpenStreetMap has few house numbers there (about 1,400), so many NJ house-number searches find only the street.
+
+**How the cities are built**
+- One list, `gps-maps/web/regions.json`, says for each city: name, box, optional outline, centre, and where to download the OpenStreetMap data (first choice and backups).
+- Once a week GitHub Actions builds every city at the same time: it downloads the data (BBBike city extracts for Chicago and New York; the Geofabrik New Jersey file for the shore, with the free Overpass service as a backup), cuts out the city, and writes the two files per city. If every download fails, it keeps last week's data instead of failing.
+- Adding a city is now: add an entry to that list, push. See "Add your own city" in the main README.
+
+**Testing**
+- Every city is tested in desktop Chrome and a phone simulation; the iPhone simulation and the older-browser version also run for some cities (NJ Shore for both, Chicago on iPhone, New York on the old browser).
+- Each test: map loads, the right city is detected, address, chain store and landmark searches, the three route types, simulated walking and driving navigation, only that city's files downloaded, switching city in the menu, and (desktop) what happens outside all cities.
+- The search benchmark now runs per city against Photon (numbers in the main README and `tests/search-benchmark.md`).
+
+**Why the last live check got cancelled, and the fix**
+- The live check had to install the browsers' system packages from Ubuntu's download mirror. That day the mirror sent about 60 KB per second, the install took 26 minutes, and the job ran out of its 40-minute limit in the middle of the tests, so GitHub cancelled it.
+- Now each device is its own short job that installs only the one browser it needs, installs system packages only if the browser does not start without them, keeps those packages in a cache between runs, and cuts a stuck download after 7 minutes and retries.
+
+## 6. Known limits
+
+- **Three cities** for search and directions (the map itself works everywhere). Directions only inside one city; long trips between cities need a routing server (optional, in `router/`).
+- **NJ Shore house numbers:** OpenStreetMap has few of them there, so many addresses find only the street.
 - **No tracking with the screen off:** no website can do it, on Android or iPhone. It picks up again the moment the screen comes on.
 - **No live traffic data.**
 - **First GPS fix outdoors** can take 30 seconds to 2 minutes without Google's help. After that it's fast.
 
-## 6. Later options
+## 7. Later options
 
 - **Run your own Photon on your VPS,** so online search never leaves your server.
 - **Run your own map server on your VPS** (the setup already exists in `router/`), so OpenFreeMap doesn't see your area either.
-- **Add more cities.**
+- **Add more cities** (see "Add your own city" in the main README).

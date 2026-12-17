@@ -13,9 +13,9 @@ The map itself works everywhere. **Search and directions** work in these cities,
 
 | City | What is covered | Search file | Directions file | Downloaded in total |
 |---|---|---|---|---|
-| **Chicago** | Chicago with Evanston, Oak Park and Cicero | SIZE_CHICAGO_S | SIZE_CHICAGO_G | SIZE_CHICAGO_T |
-| **NJ Shore (Oakhurst–Deal)** | Ocean Township (Oakhurst, Wanamassa), Deal, Interlaken, Allenhurst, Loch Arbour, Asbury Park, Ocean Grove, Neptune, Long Branch, Elberon, West Long Branch, Eatontown, Monmouth Beach | SIZE_NJ_S | SIZE_NJ_G | SIZE_NJ_T |
-| **New York (Manhattan + Brooklyn)** | All of Manhattan (with Roosevelt and Governors Island) and all of Brooklyn | SIZE_NYC_S | SIZE_NYC_G | SIZE_NYC_T |
+| **Chicago** | Chicago with Evanston, Oak Park and Cicero | 3.9 MB | 5.4 MB | 9.3 MB |
+| **NJ Shore (Oakhurst–Deal)** | Ocean Township (Oakhurst, Wanamassa), Deal, Interlaken, Allenhurst, Loch Arbour, Asbury Park, Ocean Grove, Neptune, Long Branch, Elberon, West Long Branch, Eatontown, Monmouth Beach | 0.15 MB | 0.6 MB | 0.75 MB |
+| **New York (Manhattan + Brooklyn)** | All of Manhattan (with Roosevelt and Governors Island) and all of Brooklyn | 2.4 MB | 1.2 MB | 3.6 MB |
 
 - The app finds out which city you are in from your GPS position and downloads **only that city's files**: the search file the first time you tap the search box, the directions file the first time you ask for a route. Other cities are never downloaded.
 - To use another city (for example to plan a trip), open the menu ☰ → **City** and pick it. *Automatic* goes back to "the city I am in".
@@ -28,7 +28,7 @@ The map itself works everywhere. **Search and directions** work in these cities,
 
 - **Map** with 3D buildings, and a blue location dot with an accuracy circle.
 - **Location** from your device's GPS through the browser's standard location feature. No Google location service.
-- **Search on your device:** addresses ("350 5th Ave", "233 S Wacker Dr", "399 Monmouth Rd"), streets ("E 14th St", "Flatbush Ave", "Route 35"), intersections ("Clark and Division", "5th Ave & 42nd St"), ZIP codes, stores and landmarks. Typos are fine ("empire state bulding"). Stores are sorted by distance, so "Starbucks" or "Dunkin" lists the nearest first.
+- **Search on your device:** addresses ("350 5th Ave", "233 S Wacker Dr", "399 Monmouth Rd"), streets ("E 14th St", "Flatbush Ave", "Route 35"), intersections ("Clark and Division", "North Ave & Damen"), ZIP codes, stores and landmarks. Typos are fine ("wrigley feild", "prospect prak"). Stores are sorted by distance, so "Starbucks" or "Dunkin" lists the nearest first.
 - **Directions on your device**, three kinds:
   - **Quiet & straight** (default): avoids big roads, traffic lights and extra turns.
   - **Fastest.**
@@ -55,13 +55,13 @@ A map app does three different jobs. Each one works differently here, and each o
 - Most free map sites send every search to a search server. A common free one is **Photon**, run by Komoot (a hiking-app company, bought by Bending Spoons in 2025). We can't check what it logs, so we assume it logs everything with your IP address. We don't want your searches going there.
 - **So we built our own search.** Once a week, GitHub Actions downloads the OpenStreetMap data of each city and turns it into one compact search file per city (addresses, streets, intersections, stores, landmarks). Your browser downloads your city's file once and **searches it on your phone**. Nobody sees what you search for.
 - **Photon is only an optional backup** for *words* that are not in the file (for example a brand-new shop name). Even then it gets **only the typed words and the fixed box of the city** (the same for everyone). It **never gets your location and never gets addresses**, house numbers or ZIP codes. You can switch the backup off: menu ☰ → Privacy (or Settings) → *Online search fallback*. Off means Photon gets zero requests.
-- **Is our search as good? Better.** Every build runs the same real searches through our file and through Photon. Photon was even given the test location as a hint (the app never does that), and we still come out ahead:
+- **Is our search as good? As good or better.** Every build runs the same real searches through our file and through Photon. Photon was even given the test location as a hint (the app never does that), and ours is as good or better in every city:
 
   | City | Our search (on your phone) | Photon (online) | Typical speed: ours / Photon |
   |---|---|---|---|
-  | Chicago | BENCH_CHICAGO_L | BENCH_CHICAGO_P | BENCH_CHICAGO_T |
-  | NJ Shore | BENCH_NJ_L | BENCH_NJ_P | BENCH_NJ_T |
-  | New York | BENCH_NYC_L | BENCH_NYC_P | BENCH_NYC_T |
+  | Chicago | **67 of 67 right (100%)** | 60 of 67 (90%) | 38 ms / 177 ms |
+  | NJ Shore | **26 of 27 right (96%)** | 26 of 27 (96%) | 3 ms / 135 ms |
+  | New York | **34 of 34 right (100%)** | 31 of 34 (91%) | 23 ms / 173 ms |
 
   Counted: the right house number on the right street with the right direction (an answer on N Lake Shore Dr for "1400 S Lake Shore Dr" is wrong), the nearest branch of a chain, and the real spot of landmarks, intersections and misspelled names. Full tables: [`gps-maps/tests/search-benchmark.md`](gps-maps/tests/search-benchmark.md).
 

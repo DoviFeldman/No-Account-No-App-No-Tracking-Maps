@@ -24,7 +24,7 @@
     "place": ["Monmouth University", "^monmouth university$"],
     "chain": ["Dunkin", "dunkin"],
     "addresses": [["399 Monmouth Rd", "Monmouth R(oa)?d"], ["190 Norwood Ave", "Norwood Ave"], ["Route 35", "35$"]],
-    "landmarks": [["Asbury Park Convention Hall", 40.2232, -74.0004, 400], ["Monmouth University", 40.2795, -74.0053, 800], ["Deal Casino", 40.2458, -73.9928, 1000]],
+    "landmarks": [["Asbury Park Convention Hall", 40.2232, -74.0004, 400], ["Monmouth University", 40.2795, -74.0053, 800], ["Deal Casino", 40.2458, -73.9928, 1000], ["Ocean Township High School", 40.2665, -74.0310, 600]],
     "farRoute": "40.2626,-74.0185;40.2970,-73.9881;quiet",
     "switchTo": "chicago"
   },
@@ -50,9 +50,9 @@
     "places": [
       ["Monmouth University", 40.2795, -74.0053, 800], ["Convention Hall", 40.2232, -74.0004, 400],
       ["Stone Pony", 40.2204, -73.9998, 400], ["Deal Casino", 40.2458, -73.9928, 700],
-      ["Monmouth Mall", 40.2966, -74.0573, 800], ["Ocean Grove Great Auditorium", 40.2117, -74.0083, 500],
+      ["Monmouth Mall", 40.2873, -74.0553, 600], ["Ocean Grove Great Auditorium", 40.2117, -74.0083, 500],
       ["Long Branch", 40.3043, -73.9924, 1500], ["Asbury Park station", 40.2160, -74.0145, 400],
-      ["Ocean Township High School", 40.2500, -74.0430, 1500], ["Seven Presidents Oceanfront Park", 40.3180, -73.9763, 800],
+      ["Ocean Township High School", 40.2665, -74.0310, 600], ["Seven Presidents Oceanfront Park", 40.3180, -73.9763, 800],
       ["Jersey Shore University Medical Center", 40.2079, -74.0420, 900], ["Asbury Park Boardwalk", 40.2210, -73.9990, 1300],
       ["monmouth univercity", 40.2795, -74.0053, 800]
     ]

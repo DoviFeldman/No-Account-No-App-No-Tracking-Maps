@@ -21,9 +21,11 @@ if ls "$CACHE"/*.deb >/dev/null 2>&1; then
   echo "using $(ls "$CACHE"/*.deb | wc -l) cached .deb files"
   sudo cp "$CACHE"/*.deb /var/cache/apt/archives/
 fi
-for attempt in 1 2; do
-  if sudo env "PATH=$PATH" timeout 1200 npx playwright install-deps "$B"; then break; fi
+# A stuck download from a slow mirror is cut after 7 minutes and retried (finished .debs are kept).
+for attempt in 1 2 3; do
+  if sudo env "PATH=$PATH" timeout 420 npx playwright install-deps "$B"; then break; fi
   echo "install-deps attempt $attempt failed"
+  sudo pkill -f apt-get || true; sleep 3; sudo dpkg --configure -a || true
 done
 cp /var/cache/apt/archives/*.deb "$CACHE"/ 2>/dev/null || true
 starts || { echo "::error::$B does not start"; exit 1; }

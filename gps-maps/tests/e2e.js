@@ -738,11 +738,14 @@ function pickDevice(names) {
       }));
       const appleRes = head.apple ? await ctx2.request.get(head.apple) : null;
       check("iPhone meta: apple-touch-icon, web-app-capable, viewport-fit=cover", head.manifest && appleRes && appleRes.ok() && head.capable === "yes" && /viewport-fit=cover/.test(head.viewport), JSON.stringify(head));
-      const swState = await p2.evaluate(() => Promise.race([
+      const swReady = () => p2.evaluate(() => Promise.race([
         navigator.serviceWorker.ready.then((r) => (r.active ? r.active.state : "none") + " scope=" + r.scope),
         new Promise((res) => setTimeout(() => res("timeout"), 30000))]));
+      let swState = await swReady();
       await p2.reload({ waitUntil: "domcontentloaded" });
       await p2.waitForSelector("body.map-ready", { timeout: 60000 }).catch(() => {});
+      // on a slow network the first install (precaching the app shell) can take longer than 30 s
+      if (!/activ/.test(swState)) swState = "(slow install) " + await swReady();
       const ctl = await p2.evaluate(() => !!navigator.serviceWorker.controller);
       const keys = await p2.evaluate(() => caches.keys());
       check("service worker registered and controlling the page", /activ/.test(swState) && ctl && keys.some((k) => /^gpsmaps-shell-/.test(k)), swState + " controller=" + ctl + " caches=" + keys.join(","));

@@ -1,0 +1,88 @@
+# Builds the Chicago road graph used by the in-browser router (gps-maps/web/router-worker.js)
+# and the local search index (gps-maps/web/search-worker.js) from the same OSM extract.
+# Called by gps-maps-pages.yml and gps-maps.yml; can also be run by hand.
+name: GPS Maps graph
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  graph:
+    name: Build Chicago road graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install pyosmium
+        run: pip install "osmium>=4,<5"
+
+      - name: Cache key (refresh OSM data weekly)
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        with:
+          path: osm
+          key: gps-maps-osm-chicago-${{ steps.week.outputs.week }}
+
+      - name: Download Chicago OSM extract
+        run: |
+          mkdir -p osm
+          if [ -s osm/chicago.osm.pbf ]; then echo "cached"; ls -la osm; exit 0; fi
+          # BBBike's Chicago extract (~ greater Chicago); fall back to Geofabrik Illinois.
+          if curl -fL --retry 3 --retry-delay 10 -A "gps-maps-ci" -o osm/chicago.osm.pbf \
+               https://download.bbbike.org/osm/bbbike/Chicago/Chicago.osm.pbf; then
+            echo "source=bbbike"
+          else
+            rm -f osm/chicago.osm.pbf
+            curl -fL --retry 3 --retry-delay 10 -o osm/chicago.osm.pbf \
+              https://download.geofabrik.de/north-america/us/illinois-latest.osm.pbf
+            echo "source=geofabrik"
+          fi
+          ls -la osm
+
+      - name: Build graph
+        run: |
+          mkdir -p out
+          python3 gps-maps/graph/build_graph.py osm/chicago.osm.pbf out/chicago-graph.gmg
+          ls -la out
+
+      - name: Test router on the real graph
+        run: |
+          # Wicker Park -> Hyde Park, Loop -> Lincoln Park
+          node gps-maps/graph/test/test_router.js out/chicago-graph.gmg -87.6776,41.9088 -87.5966,41.7943
+          node gps-maps/graph/test/test_router.js out/chicago-graph.gmg -87.6298,41.8781 -87.6366,41.9214
+          # Wicker Park -> Millennium Park (destination among park paths)
+          node gps-maps/graph/test/test_router.js out/chicago-graph.gmg -87.6776,41.9088 -87.6226,41.8826
+
+      - name: Build local search index (addresses, streets, places)
+        run: |
+          python3 gps-maps/graph/build_search.py osm/chicago.osm.pbf out/chicago-search.gms
+          ls -la out
+          size=$(stat -c %s out/chicago-search.gms)
+          [ "$size" -lt 8000000 ] || { echo "::error::search index too large: $size bytes"; exit 1; }
+
+      - name: Test local search on the real index
+        run: node gps-maps/graph/test/test_search.js out/chicago-search.gms
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chicago-graph
+          path: |
+            out/chicago-graph.gmg
+            out/chicago-search.gms
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,204 @@
+# Publishes gps-maps/web (plus the Chicago road graph) to GitHub Pages and tests it,
+# first on a local server, then at the live Pages URL.
+name: GPS Maps Pages
+
+on:
+  push:
+    branches: [main, gps-maps]
+    paths:
+      - "gps-maps/web/**"
+      - "gps-maps/graph/**"
+      - "gps-maps/tests/**"
+      - ".github/workflows/gps-maps-pages.yml"
+      - ".github/workflows/gps-maps-graph.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: gps-maps-pages
+  cancel-in-progress: false
+
+jobs:
+  graph:
+    uses: ./.github/workflows/gps-maps-graph.yml
+
+  build:
+    name: Build site + browser test
+    needs: graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Assemble site
+        run: |
+          mkdir -p _site
+          cp -r gps-maps/web/. _site/
+          mkdir -p _site/data
+          touch _site/.nojekyll
+          # every deploy gets a new service worker version (the page then offers the update)
+          sed -i "s/^const VERSION = .*/const VERSION = \"${GITHUB_SHA::12}\";/" _site/sw.js
+          grep -n "^const VERSION" _site/sw.js
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: chicago-graph
+          path: _site/data
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright (Chromium + WebKit)
+        working-directory: gps-maps/tests
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium webkit
+
+      - name: Browser tests against a local server (real tiles, search and graph)
+        working-directory: gps-maps/tests
+        run: |
+          python3 -m http.server 8765 --directory "$GITHUB_WORKSPACE/_site" >/dev/null 2>&1 &
+          sleep 1
+          fail=0
+          run() { echo "::group::e2e $1"; if ! env "${@:2}" node e2e.js; then fail=1; echo "::error::e2e $1 failed"; fi; echo "::endgroup::"; }
+          run desktop BASE_URL=http://localhost:8765/ OUT=out-local/desktop DEVICE=desktop PW_CHANNEL=chromium
+          run android BASE_URL=http://localhost:8765/ OUT=out-local/android DEVICE=android PW_CHANNEL=chromium
+          run iphone BASE_URL=http://localhost:8765/ OUT=out-local/iphone DEVICE=iphone
+          # the MapLibre 1.15 engine + built-in style used by old WebViews
+          run legacy "BASE_URL=http://localhost:8765/?legacy=1" OUT=out-local/legacy DEVICE=android
+          exit $fail
+
+      - name: Screenshots to log
+        if: always()
+        env:
+          LOG_CANVAS: "*05-route-quiet-canvas.png"
+        run: bash gps-maps/tests/log-images.sh gps-maps/tests/out-local/desktop gps-maps/tests/out-local/android gps-maps/tests/out-local/iphone gps-maps/tests/out-local/legacy
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-test-local
+          path: gps-maps/tests/out-local/
+          if-no-files-found: warn
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  benchmark:
+    name: Search benchmark (local index vs Photon)
+    needs: graph
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # informational: a Photon outage must not block the deploy
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: chicago-graph
+          path: gps-maps/web/data
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run ~65 Chicago queries through both
+        run: |
+          node gps-maps/tests/search-benchmark.js gps-maps/web/data/chicago-search.gms search-benchmark.md
+          echo "----- BEGIN search-benchmark.md -----"
+          cat search-benchmark.md
+          echo "----- END search-benchmark.md -----"
+          cat search-benchmark.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-benchmark
+          path: search-benchmark.md
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    # the github-pages environment only accepts the default branch; other branches stop after the tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Explain how to enable Pages
+        if: failure()
+        run: |
+          echo "::error::GitHub Pages could not be enabled or deployed with the workflow token. A repo admin must open Settings > Pages and set Source = GitHub Actions (private repositories need a paid plan; otherwise make the repo public). If the github-pages environment only allows the default branch, add this branch under Settings > Environments > github-pages, or merge to main. Then re-run this workflow."
+
+  verify:
+    name: Verify live Pages URL
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: curl checks
+        env:
+          URL: ${{ needs.deploy.outputs.page_url }}
+        run: |
+          echo "Pages URL: $URL"
+          for i in $(seq 1 20); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL") && [ "$code" = 200 ] && break
+            echo "waiting for Pages ($code)"; sleep 15
+          done
+          curl -fsS "$URL" | grep -q "GPS Maps"
+          curl -fsS -o /dev/null -w 'router-worker.js %{http_code} %{size_download} bytes\n' "${URL}router-worker.js"
+          curl -fsS -o /dev/null -w 'graph %{http_code} %{size_download} bytes\n' "${URL}data/chicago-graph.gmg"
+          curl -fsS -o /dev/null -w 'search index %{http_code} %{size_download} bytes\n' "${URL}data/chicago-search.gms"
+          curl -fsS "${URL}manifest.webmanifest" | python3 -c "import json,sys; m=json.load(sys.stdin); print('manifest', m['name'], m['start_url'], m['display'])"
+          curl -fsS "${URL}sw.js" | grep -m1 "^const VERSION"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright (Chromium + WebKit)
+        working-directory: gps-maps/tests
+        run: |
+          npm install --no-save playwright@1
+          npx playwright install --with-deps chromium webkit
+
+      - name: Headless browser tests of the live site
+        working-directory: gps-maps/tests
+        env:
+          URL: ${{ needs.deploy.outputs.page_url }}
+        run: |
+          fail=0
+          run() { echo "::group::e2e $1"; if ! env "${@:2}" node e2e.js; then fail=1; echo "::error::e2e $1 failed"; fi; echo "::endgroup::"; }
+          run desktop "BASE_URL=$URL" OUT=out-live/desktop DEVICE=desktop PW_CHANNEL=chromium
+          run android "BASE_URL=$URL" OUT=out-live/android DEVICE=android PW_CHANNEL=chromium
+          run iphone "BASE_URL=$URL" OUT=out-live/iphone DEVICE=iphone
+          run legacy "BASE_URL=${URL}?legacy=1" OUT=out-live/legacy DEVICE=android
+          exit $fail
+
+      - name: Screenshots to log
+        if: always()
+        run: bash gps-maps/tests/log-images.sh gps-maps/tests/out-live/desktop gps-maps/tests/out-live/android gps-maps/tests/out-live/iphone gps-maps/tests/out-live/legacy
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-test-live
+          path: gps-maps/tests/out-live/
+          if-no-files-found: warn

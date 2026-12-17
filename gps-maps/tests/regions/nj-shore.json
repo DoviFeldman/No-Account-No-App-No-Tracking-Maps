@@ -24,7 +24,7 @@
     "place": ["Monmouth University", "^monmouth university$"],
     "chain": ["Dunkin", "dunkin"],
     "addresses": [["399 Monmouth Rd", "Monmouth R(oa)?d"], ["190 Norwood Ave", "Norwood Ave"], ["Route 35", "35$"]],
-    "landmarks": [["Asbury Park Convention Hall", 40.2232, -74.0004, 400], ["Ocean Township High School", 40.2500, -74.0430, 1500]],
+    "landmarks": [["Asbury Park Convention Hall", 40.2232, -74.0004, 400], ["Monmouth University", 40.2795, -74.0053, 800], ["Deal Casino", 40.2458, -73.9928, 1000]],
     "farRoute": "40.2626,-74.0185;40.2970,-73.9881;quiet",
     "switchTo": "chicago"
   },

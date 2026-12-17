@@ -136,6 +136,9 @@ function addrOk(it, word, hn, dir) {
     rows.push(["place", q, pFrom.label, lok ? "yes" : "NO", lt ? lt.name + " (" + fmt(le) + " off)" : "-",
       P.items ? (pok ? "yes" : "NO") : "n/a", pt ? pt.name + " (" + fmt(pe) + " off)" : "-",
       lt && pt ? fmt(dist(lt, pt)) : "-", L.ms.toFixed(1), P.items ? P.ms : "-"]);
+    if (!lok && lt) console.log("::notice::" + REGION + " place \"" + q + "\": local top " + lt.name + " at " +
+      lt.lat.toFixed(5) + "," + lt.lon.toFixed(5) + (pt ? ", Photon top " + pt.name + " at " + pt.lat.toFixed(5) + "," + pt.lon.toFixed(5) : "") +
+      " (expected " + lat + "," + lon + ")");
     if (process.env.NO_PHOTON !== "1") await sleep(1100);
   }
 

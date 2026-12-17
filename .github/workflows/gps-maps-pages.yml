@@ -98,6 +98,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/cache@v4
+        with:
+          path: ~/pw-debs
+          key: pw-debs-${{ runner.os }}-${{ matrix.device == 'iphone' && 'webkit' || 'chromium' }}-v1
       - name: Install Playwright
         run: bash gps-maps/tests/install-playwright.sh ${{ matrix.device == 'iphone' && 'webkit' || 'chromium' }}
       - name: Browser test against a local server (real tiles, search and graph)
@@ -234,6 +238,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/cache@v4
+        with:
+          path: ~/pw-debs
+          key: pw-debs-${{ runner.os }}-${{ matrix.device == 'iphone' && 'webkit' || 'chromium' }}-v1
       - name: Install Playwright
         run: bash gps-maps/tests/install-playwright.sh ${{ matrix.device == 'iphone' && 'webkit' || 'chromium' }}
       - name: Browser test of the live site

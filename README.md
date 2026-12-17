@@ -59,9 +59,9 @@ A map app does three different jobs. Each one works differently here, and each o
 
   | City | Our search (on your phone) | Photon (online) | Typical speed: ours / Photon |
   |---|---|---|---|
-  | Chicago | **67 of 67 right (100%)** | 60 of 67 (90%) | 38 ms / 177 ms |
-  | NJ Shore | **26 of 27 right (96%)** | 26 of 27 (96%) | 3 ms / 135 ms |
-  | New York | **34 of 34 right (100%)** | 31 of 34 (91%) | 23 ms / 173 ms |
+  | Chicago | **67 of 67 right (100%)** | 60 of 67 (90%) | 29 ms / 137 ms |
+  | NJ Shore | **26 of 27 right (96%)** | 26 of 27 (96%) | 4 ms / 159 ms |
+  | New York | **34 of 34 right (100%)** | 31 of 34 (91%) | 25 ms / 218 ms |
 
   Counted: the right house number on the right street with the right direction (an answer on N Lake Shore Dr for "1400 S Lake Shore Dr" is wrong), the nearest branch of a chain, and the real spot of landmarks, intersections and misspelled names. Full tables: [`gps-maps/tests/search-benchmark.md`](gps-maps/tests/search-benchmark.md).
 

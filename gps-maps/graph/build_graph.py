@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Build a compact road graph for in-browser routing from an OSM .pbf extract.
 
-    python3 build_graph.py INPUT.osm.pbf OUTPUT.bin.gz [--bbox W,S,E,N]
+    python3 build_graph.py INPUT.osm.pbf OUTPUT.gmg [--region ID] [--bbox W,S,E,N]
 
-Keeps drivable roads and bike-friendly ways inside the bbox, collapses chains of
+--region takes the bbox (and polygon, if any) of that entry in web/regions.json.
+Keeps drivable roads and bike-friendly ways inside the bbox (with a polygon: every way
+that has a node inside it, clipped to the bbox), collapses chains of
 degree-2 nodes into one edge (with the intermediate points kept as shape), and writes
 the little-endian binary format read by web/router-worker.js (see FORMAT below).
 
@@ -33,6 +35,8 @@ import time
 from array import array
 
 import osmium
+
+from region_tool import area_args, area_from_args
 
 # Road classes (index = value stored in eCls). Keep in sync with web/router-worker.js.
 CLASSES = [
@@ -66,9 +70,10 @@ def parse_speed(v):
 
 
 class Collector(osmium.SimpleHandler):
-    def __init__(self, bbox):
+    def __init__(self, bbox, area=None):
         super().__init__()
         self.w, self.s, self.e, self.n = bbox
+        self.clip = area if area is not None and area.poly else None
         self.ways = []          # (cls, flags, speed, name, [(nid, lat_e6, lon_e6), ...])
         self.signals = set()
 
@@ -140,6 +145,11 @@ class Collector(osmium.SimpleHandler):
             name = "the ramp to " + t.get("destination").replace(";", " / ")
         name = name.replace(";", " / ")
 
+        # With a polygon (e.g. two boroughs, not the other side of the river): keep the
+        # whole way if any node is inside, so streets along the edge are not cut.
+        if self.clip is not None and not any(nd.location.valid() and self.clip.inside(nd.location.lon, nd.location.lat)
+                                             for nd in w.nodes):
+            return
         # Clip to bbox: split the way into runs of consecutive inside nodes.
         run = []
         for nd in w.nodes:
@@ -300,12 +310,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("output")
-    # Default: City of Chicago plus a margin (Evanston, Oak Park, Cicero ...).
-    ap.add_argument("--bbox", default="-87.96,41.62,-87.50,42.08")
+    # Default (no --region/--bbox): Chicago plus a margin (Evanston, Oak Park, Cicero ...).
+    area_args(ap)
     args = ap.parse_args()
-    bbox = [float(x) for x in args.bbox.split(",")]
+    _, bbox, area = area_from_args(args)
     t0 = time.time()
-    h = Collector(bbox)
+    h = Collector(bbox, area)
     h.apply_file(args.input, locations=True, idx="flex_mem")
     print(f"read {len(h.ways)} way pieces, {len(h.signals)} signals in {time.time() - t0:.1f}s")
     g = compact(build(h.ways, h.signals))

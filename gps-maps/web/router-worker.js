@@ -336,8 +336,8 @@
     var fLat = Math.round(from[1] * 1e6), fLon = Math.round(from[0] * 1e6);
     var tLat = Math.round(to[1] * 1e6), tLon = Math.round(to[0] * 1e6);
     var A = snap(fLat, fLon, M), B = snap(tLat, tLon, M);
-    if (!A || A.dist > 1500) throw new Error("Start is outside the routing area (Chicago)");
-    if (!B || B.dist > 1500) throw new Error("Destination is outside the routing area (Chicago)");
+    if (!A || A.dist > 1500) throw new Error("Start is outside the routing area");
+    if (!B || B.dist > 1500) throw new Error("Destination is outside the routing area");
 
     var nS = g.nE * 2;
     var dist = new Float64Array(nS).fill(Infinity);

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#ffffff">
-  <meta name="description" content="Google-free maps, search and quiet-street navigation for Chicago">
+  <meta name="description" content="Google-free maps, on-device search and quiet-street navigation for Chicago, the NJ Shore and New York">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="GPS Maps">
@@ -25,7 +25,7 @@
     <button id="menuBtn" class="icon-btn" title="Menu" aria-label="Menu">
       <svg viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
     </button>
-    <input id="searchInput" type="search" placeholder="Search Chicago" autocomplete="off" spellcheck="false">
+    <input id="searchInput" type="search" placeholder="Search" autocomplete="off" spellcheck="false">
     <button id="clearSearch" class="icon-btn hidden" title="Clear" aria-label="Clear">
       <svg viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
     </button>
@@ -99,6 +99,7 @@
   <div id="drawerScrim" class="scrim hidden"></div>
   <nav id="drawer" class="drawer">
     <div class="drawer-title">GPS Maps</div>
+    <button class="drawer-item" id="miRegion">City</button>
     <button class="drawer-item" id="miOffline">Download area for offline</button>
     <button class="drawer-item" id="miSettings">Settings</button>
     <button class="drawer-item" id="miInstall">Install app / Add to Home Screen</button>
@@ -111,7 +112,7 @@
   <div id="settingsDlg" class="dialog hidden">
     <div class="card dialog-card">
       <h3>Settings</h3>
-      <label>GraphHopper router URL (empty = built-in Chicago routing)<input id="setRouter" placeholder="(built-in)"></label>
+      <label>GraphHopper router URL (empty = built-in routing on your device)<input id="setRouter" placeholder="(built-in)"></label>
       <label>GraphHopper profile<input id="setProfile" placeholder="quiet"></label>
       <label>Search URL<input id="setSearch" placeholder="https://photon.komoot.io/api"></label>
       <label>Search type
@@ -125,7 +126,7 @@
         </select>
       </label>
       <label>Server PMTiles URL<input id="setPmtiles" placeholder="tiles/region.pmtiles"></label>
-      <label class="check"><input id="setOnline" type="checkbox"> Online search fallback (Photon) for words not in the Chicago data</label>
+      <label class="check"><input id="setOnline" type="checkbox"> Online search fallback (Photon) for words not in the city data</label>
       <label>Units
         <select id="setUnits"><option value="auto">Auto</option><option value="metric">km</option><option value="imperial">miles</option></select>
       </label>
@@ -133,6 +134,17 @@
         <button id="setCancel" class="btn">Cancel</button>
         <button id="setSave" class="btn primary">Save</button>
       </div>
+    </div>
+  </div>
+
+  <!-- City picker: which city's search and directions data to use -->
+  <div id="regionDlg" class="dialog hidden">
+    <div class="card dialog-card">
+      <h3>City</h3>
+      <p class="dlg-note">Search and directions run on your device for these cities. Only the city you use is
+        downloaded (its search file on the first search, its road map on the first route). The map itself works everywhere.</p>
+      <div id="regionList" class="region-list"></div>
+      <div class="dialog-actions"><button id="regionClose" class="btn primary">Done</button></div>
     </div>
   </div>
 
@@ -163,11 +175,12 @@
       <h3>Privacy</h3>
       <p><b>No accounts, no analytics, no tracking, no Google.</b></p>
       <p><b>Search</b> runs on your device: addresses, streets, ZIP codes and places are looked up in the
-        Chicago data from OpenStreetMap that this app downloads once (<code>data/chicago-search.gms</code>).</p>
+        data of your city from OpenStreetMap that this app downloads once (<code>data/&lt;city&gt;-search.gms</code>,
+        only for the city you use).</p>
       <p>Only when a <b>word</b> you typed is not in that data, and the switch below is on, the typed words are
         sent to Photon (photon.komoot.io), or to Nominatim (nominatim.openstreetmap.org) if Photon fails and you
-        press Enter. <b>No location is sent</b>, only the words and the fixed Chicago map box that is the same for
-        everyone; the results are sorted by distance on your device. Addresses, house numbers and ZIP codes are
+        press Enter. <b>No location is sent</b>, only the words and the fixed map box of the city, which is the same
+        for everyone; the results are sorted by distance on your device. Addresses, house numbers and ZIP codes are
         <b>never</b> sent online.</p>
       <label class="check"><input id="privOnline" type="checkbox"> Online search fallback</label>
       <p><b>Routing and navigation</b> are computed on your device; nothing is sent.</p>

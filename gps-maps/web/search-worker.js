@@ -1,4 +1,4 @@
-/* Local search over the Chicago index built by graph/build_search.py: addresses, streets,
+/* Local search over a region's index built by graph/build_search.py: addresses, streets,
  * postcodes and named places, matched by word prefixes (one typo allowed when nothing
  * matches exactly) and ranked by how well the name matches, then by distance from the
  * user. Runs in a Web Worker (or on the main thread in old WebViews); nothing leaves
@@ -11,9 +11,16 @@
 
   var ABBR = { north: "n", south: "s", east: "e", west: "w", street: "st", avenue: "ave", av: "ave",
     drive: "dr", boulevard: "blvd", road: "rd", place: "pl", court: "ct", parkway: "pkwy", lane: "ln",
-    terrace: "ter", highway: "hwy", expressway: "expy", square: "sq", saint: "st", mount: "mt",
-    northeast: "ne", northwest: "nw", southeast: "se", southwest: "sw" };
-  var DROP = { chicago: 1, il: 1, illinois: 1, usa: 1, us: 1 };
+    terrace: "ter", expressway: "expy", square: "sq", saint: "st", mount: "mt", plaza: "plz", turnpike: "tpke",
+    // Route 35 = Rte 35 = Highway 35 = State Highway 35 (and "NJ 35", "US 9", see tokens())
+    highway: "rt", hwy: "rt", route: "rt", rte: "rt",
+    northeast: "ne", northwest: "nw", southeast: "se", southwest: "sw",
+    first: "1st", second: "2nd", third: "3rd", fourth: "4th", fifth: "5th", sixth: "6th", seventh: "7th",
+    eighth: "8th", ninth: "9th", tenth: "10th", eleventh: "11th", twelfth: "12th" };
+  // "NJ 35", "US 9", "CR 16": a route when followed by a number
+  var ROUTE_PREFIX = { nj: 1, us: 1, ny: 1, il: 1, cr: 1, sr: 1, co: 1, state: 1 };
+  // place words ignored at the end of a query ("..., Chicago IL 60606"); the index adds its region's
+  var DROP0 = { usa: 1, us: 1 }, DROP = DROP0;
 
   function norm(s) {
     s = String(s || "").toLowerCase();
@@ -21,8 +28,14 @@
     return s.replace(/&/g, " and ").replace(/['\u2019.]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
   }
   function tokens(s) {
-    var t = norm(s).split(" "), out = [];
-    for (var i = 0; i < t.length; i++) if (t[i]) out.push(ABBR[t[i]] || t[i]);
+    // keep Queens-style house numbers "123-45" together
+    var t = norm(String(s || "").replace(/^\s*(\d+)-(\d+[a-z]?)\b/i, "$1h$2")).split(" "), out = [];
+    for (var i = 0; i < t.length; i++) {
+      if (!t[i]) continue;
+      if (ROUTE_PREFIX[t[i]] && /^\d{1,3}[a-z]?$/.test(t[i + 1] || "") && (i > 0 || t.length > 1)) { out.push("rt"); continue; }
+      out.push(ABBR[t[i]] || t[i]);
+    }
+    if (/^\d+h\d+[a-z]?$/.test(out[0] || "")) out[0] = out[0].replace("h", "-");
     return out;
   }
   function dist(aLon, aLat, bLon, bLat) {
@@ -47,19 +60,33 @@
     }
     return e + (la - i) + (lb - j) <= 1;
   }
+  var DIRS = { n: 1, s: 1, e: 1, w: 1, ne: 1, nw: 1, se: 1, sw: 1 };
   // does query token q match index token t? exact pass: prefix; fuzzy pass: one typo
   function tokMatch(q, t, fuzzy) {
     if (t.lastIndexOf(q, 0) === 0) return true;
     if (!fuzzy || q.length < 4) return false;
     return lev1(q, t) || (t.length > q.length && lev1(q, t.slice(0, q.length)));
   }
+  // Every query word matches a word of the name. A direction (N/S/E/W) that is not the last
+  // word must be the street's own direction: "1400 S Lake Shore Dr" is never N Lake Shore Dr
+  // ("s" would otherwise match "shore"). A name without any direction still matches
+  // ("100 N Main St" -> Main Street); then the result is 2 instead of 1 (callers rank it lower).
   function allMatch(qt, tt, fuzzy) {
+    var res = 1;
     for (var i = 0; i < qt.length; i++) {
-      var ok = false;
-      for (var j = 0; j < tt.length && !ok; j++) ok = tokMatch(qt[i], tt[j], fuzzy);
+      var q = qt[i], ok = false, j;
+      if (DIRS[q] && i < qt.length - 1) {
+        var other = false;
+        for (j = 0; j < tt.length && !ok; j++) { if (tt[j] === q) ok = true; else if (DIRS[tt[j]]) other = true; }
+        if (ok) continue;
+        if (other) return false;
+        res = 2;
+        continue;
+      }
+      for (j = 0; j < tt.length && !ok; j++) ok = tokMatch(q, tt[j], fuzzy);
       if (!ok) return false;
     }
-    return true;
+    return res;
   }
   function noThe(s) { return s.lastIndexOf("the ", 0) === 0 ? s.slice(4) : s; }
   var WP = 0.25; // tierOf() marker for a whole-word name prefix
@@ -105,15 +132,17 @@
     }
     var pcs = {};
     Object.keys(pcSum).forEach(function (pc) { var a = pcSum[pc]; pcs[pc] = [a[0] / a[2] / 1e5, a[1] / a[2] / 1e5, a[2]]; });
-    IDX = { streets: streets, pois: pois, pcs: pcs, pc: d.pc, bbox: d.bbox, x: d.x || [] };
-    return { streets: streets.length, addresses: naddr, places: pois.length, intersections: IDX.x.length / 4,
+    IDX = { streets: streets, pois: pois, pcs: pcs, pc: d.pc, bbox: d.bbox, x: d.x || [], region: d.region || "" };
+    DROP = {};
+    Object.keys(DROP0).forEach(function (k) { DROP[k] = 1; });
+    (d.drop || ["chicago", "il", "illinois"]).forEach(function (w) { DROP[w] = 1; });
+    return { region: IDX.region, streets: streets.length, addresses: naddr, places: pois.length, intersections: IDX.x.length / 4,
       postcodes: Object.keys(pcs).length, ms: Date.now() - t0 };
   }
 
   // "South Wacker Drive" -> "S Wacker Dr"
   // (direction only as the first word, street type only as the last: "West North Avenue" -> "W North Ave")
-  var DIRS = { n: 1, s: 1, e: 1, w: 1, ne: 1, nw: 1, se: 1, sw: 1 };
-  var TYPES = { st: 1, ave: 1, dr: 1, blvd: 1, rd: 1, pl: 1, ct: 1, pkwy: 1, ln: 1, ter: 1, hwy: 1, expy: 1, sq: 1, way: 1 };
+  var TYPES = { st: 1, ave: 1, dr: 1, blvd: 1, rd: 1, pl: 1, ct: 1, pkwy: 1, ln: 1, ter: 1, rt: 1, expy: 1, sq: 1, way: 1, plz: 1, tpke: 1 };
   // same-name helpers (a bike-share dock or ticket office called "Millennium Park") rank after the real place
   var MINOR = /bike share|bicycle rental|bus stop|stop position|platform|ticket|parking|charging|entrance|artwork|bench|vending|atm|post box|taxi|toilet|drinking water|information/i;
   function short(name) {
@@ -191,17 +220,17 @@
     if (qt.length === 1 && /^\d{5}$/.test(qt[0])) {
       addressLike = true;
       var pc = IDX.pcs[qt[0]];
-      if (pc) res.push({ name: qt[0], sub: "ZIP code, Chicago area", lon: pc[0], lat: pc[1], kind: "postcode", tier: 0 });
+      if (pc) res.push({ name: qt[0], sub: "ZIP code", lon: pc[0], lat: pc[1], kind: "postcode", tier: 0 });
     }
     // house number + street
-    var hn = /^\d+[a-z]?$/.test(qt[0]) && qt.length > 1 ? qt[0] : null;
+    var hn = /^\d+(-\d+)?[a-z]?$/.test(qt[0]) && qt.length > 1 ? qt[0] : null;
     if (hn) addressLike = true;
     var stq = hn ? qt.slice(1).filter(function (t) { return !/^\d{5}$/.test(t); }) : null;
     for (var pass = 0; pass < 2 && hn && !res.length; pass++) {
       var fuzzy = pass === 1;
       for (var i = 0; i < IDX.streets.length; i++) {
-        var st = IDX.streets[i];
-        if (!st.hns.length || !allMatch(stq, st.toks, fuzzy)) continue;
+        var st = IDX.streets[i], am;
+        if (!st.hns.length || !(am = allMatch(stq, st.toks, fuzzy))) continue;
         var exact = -1, near = -1, nd = Infinity, n0 = parseInt(hn, 10);
         for (var k = 0; k < st.hns.length; k++) {
           var h = st.hns[k].toLowerCase();
@@ -215,12 +244,12 @@
         var extra = extraWords(stq, st.toks, fuzzy);
         var zip = IDX.pc[st.apc[idx]];
         res.push({ name: st.hns[idx] + " " + short(st.name), sub: (exact >= 0 ? "Address" : "Nearest number on this street") + (zip ? ", " + zip : ""),
-          lon: st.alon[idx] / 1e5, lat: st.alat[idx] / 1e5, kind: "address", tier: (exact >= 0 ? 0 : 2) + (extra ? 1 : 0) });
+          lon: st.alon[idx] / 1e5, lat: st.alat[idx] / 1e5, kind: "address", tier: (exact >= 0 ? 0 : 2) + (extra ? 1 : 0) + (am === 2 ? 1 : 0) });
       }
     }
     // a number together with words that are a street name also counts as an address
     if (!addressLike && /\d/.test(qn)) {
-      var words = qt.filter(function (t) { return !/^\d+[a-z]?$/.test(t); });
+      var words = qt.filter(function (t) { return !/^\d+(-\d+)?[a-z]?$/.test(t); });
       if (words.length) for (i = 0; i < IDX.streets.length && !addressLike; i++) if (allMatch(words, IDX.streets[i].toks, false)) addressLike = true;
     }
     // places and streets by name
@@ -250,6 +279,20 @@
         var ns = nearestSample(st, o);
         res.push({ name: st.name, sub: "Street", lon: ns[0], lat: ns[1], kind: "street",
           tier: t + (fuzzy ? 4 : 0) + (t > 0 ? Math.min(0.5, 0.25 * extraWords(qt, st.toks, fuzzy)) : 0) });
+      }
+    }
+    // the street is known but has no house numbers near that one in the map data (common outside
+    // big cities): offer the street itself, nearest part first, and say so
+    if (hn && !res.length) {
+      for (pass = 0; pass < 2 && !res.length; pass++) {
+        fuzzy = pass === 1;
+        for (i = 0; i < IDX.streets.length; i++) {
+          st = IDX.streets[i];
+          if (!st.lons.length || !(am = allMatch(stq, st.toks, fuzzy))) continue;
+          var ns0 = nearestSample(st, o), ex0 = extraWords(stq, st.toks, fuzzy);
+          res.push({ name: short(st.name), sub: "Street (number " + hn + " is not in the map data)", lon: ns0[0], lat: ns0[1],
+            kind: "street", tier: 3 + (ex0 ? 1 : 0) + (am === 2 ? 1 : 0) + (fuzzy ? 4 : 0) });
+        }
       }
     }
     // intersections: "Clark and Division", "Damen & North", "Halsted / Fullerton", "Clark @ Lake"

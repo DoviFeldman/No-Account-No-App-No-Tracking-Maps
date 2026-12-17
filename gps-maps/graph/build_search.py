@@ -2,12 +2,16 @@
 """Build the local search index used by web/search-worker.js (search in the browser,
 nothing sent to a geocoder for addresses or known places).
 
-    python3 build_search.py INPUT.osm.pbf OUTPUT.gms [--bbox W,S,E,N]
+    python3 build_search.py INPUT.osm.pbf OUTPUT.gms [--region ID] [--bbox W,S,E,N]
+
+--region takes the bbox, polygon and place words (city/state names that are ignored at the
+end of a query, "..., Brooklyn NY 11201") of that entry in web/regions.json.
 
 Output: gzip-compressed JSON (named .gms, not .gz, because the Android build would
 silently gunzip a .gz asset):
 
-    {"v": 1, "bbox": [W, S, E, N], "cats": [label, ...], "pc": [postcode, ...],
+    {"v": 1, "region": id, "bbox": [W, S, E, N], "drop": [place word, ...],
+     "cats": [label, ...], "pc": [postcode, ...],
      "streets": [[name, samples, numbers, dlat, dlon, postcodes], ...],
      "pois": [[name, cat, lon, lat, brand, addr], ...],
      "x": [street a, street b, lon, lat, ...]}   (intersections of two named streets)
@@ -28,8 +32,12 @@ import sys
 
 import osmium
 
+from region_tool import area_args, area_from_args
+
 STREET_HW = {"motorway", "trunk", "primary", "secondary", "tertiary", "unclassified", "residential",
              "living_street", "pedestrian", "service", "road", "busway",
+             # named paths: "Hudson River Greenway", "Asbury Park Boardwalk", "Lakefront Trail"
+             "footway", "path", "cycleway",
              "motorway_link", "trunk_link", "primary_link", "secondary_link", "tertiary_link"}
 
 LABELS = {
@@ -60,7 +68,10 @@ LABELS = {
     "car_rental": "Car rental", "charging_station": "EV charging", "nightclub": "Nightclub", "food_court": "Food court",
 }
 PLACE_KEYS = ("amenity", "shop", "leisure", "tourism", "railway", "public_transport", "aeroway", "historic",
-              "office", "craft", "healthcare", "place", "natural", "building")
+              "office", "craft", "healthcare", "place", "natural", "man_made", "building")
+MAN_MADE = {"bridge": "Bridge", "pier": "Pier", "lighthouse": "Lighthouse", "tower": "Tower", "obelisk": "Monument"}
+# "NJ 35", "US 9", "CR 16" -> also searchable as "Route 35" (the worker treats Route/Rte/Highway/NJ 35 alike)
+REF_RE = re.compile(r"^(?:US|CR|SR|[A-Z]{2})[ -]?(\d{1,3}[A-Z]?)$")
 SKIP = {"amenity": {"bench", "waste_basket", "parking_space", "parking_entrance", "vending_machine", "toilets",
                     "bicycle_parking", "recycling", "drinking_water", "shelter", "post_box", "telephone",
                     "loading_dock", "grit_bin", "clock", "waste_disposal"},
@@ -102,6 +113,10 @@ def label_for(tags):
         v = tags.get(k)
         if not v or v in SKIP.get(k, ()):
             continue
+        if k == "man_made":
+            if v in MAN_MADE:
+                return MAN_MADE[v]
+            continue
         if k == "building":
             return "Building"
         if k == "public_transport" and v == "station":
@@ -117,9 +132,10 @@ def label_for(tags):
 
 
 class Collector(osmium.SimpleHandler):
-    def __init__(self, bbox):
+    def __init__(self, bbox, area):
         super().__init__()
         self.w, self.s, self.e, self.n = bbox
+        self.clip = area
         self.streets = {}   # name -> {"pts": set of 300 m cells, "addr": {hn: (lat, lon, pc)}}
         self.pois = []
         self.cats = {}
@@ -127,9 +143,10 @@ class Collector(osmium.SimpleHandler):
         self.seen_poi = set()
         self.node_street = {}   # node id -> street name, or a tuple of names where streets meet
         self.cross = {}         # (name a, name b, 200 m cell) -> (lon, lat) where two named streets meet
+        self.alias_ways = []    # ("Route 35", [(lon, lat), ...]) from ref tags
 
     def inside(self, lon, lat):
-        return self.w <= lon <= self.e and self.s <= lat <= self.n
+        return self.clip.inside(lon, lat)
 
     def street(self, name):
         s = self.streets.get(name)
@@ -175,8 +192,22 @@ class Collector(osmium.SimpleHandler):
     def way(self, w):
         t = w.tags
         hw, name = t.get("highway"), t.get("name")
-        if not hw or not name or hw not in STREET_HW:
+        if not hw or hw not in STREET_HW:
             return
+        aliases = []
+        for ref in (t.get("ref") or "").split(";"):
+            m = REF_RE.match(ref.strip())
+            if m:
+                aliases.append("Route " + m.group(1))
+        if not name:
+            if not aliases:
+                return
+            name = aliases.pop(0)
+        elif hw in ("footway", "path", "cycleway") and name.lower() in ("sidewalk", "crosswalk", "path"):
+            return
+        for al in aliases:   # sampled points only (the junction list stays per name)
+            self.alias_ways.append((al, [(nd.location.lon, nd.location.lat) for nd in w.nodes
+                                           if nd.location.valid() and self.inside(nd.location.lon, nd.location.lat)]))
         pts = self.street(name)["pts"]
         prev = None
         for nd in w.nodes:
@@ -235,11 +266,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("input")
     ap.add_argument("output")
-    ap.add_argument("--bbox", default="-87.96,41.62,-87.50,42.08")
+    area_args(ap)
     a = ap.parse_args()
-    bbox = [float(x) for x in a.bbox.split(",")]
-    h = Collector(bbox)
-    h.apply_file(a.input, locations=True)
+    reg, bbox, area = area_from_args(a)
+    h = Collector(bbox, area)
+    h.apply_file(a.input, locations=True, idx="flex_mem")
+    for al, nodes in h.alias_ways:
+        pts = h.street(al)["pts"]
+        for x, y in nodes:
+            pts.setdefault((round(x / 0.0036), round(y / 0.0027)), (x, y))
     streets = []
     naddr = 0
     for name in sorted(h.streets):
@@ -267,7 +302,8 @@ def main():
         cross += [sidx[na], sidx[nb], round(lon * 1e5), round(lat * 1e5)]
     cats = [c for c, _ in sorted(h.cats.items(), key=lambda kv: kv[1])]
     pcs = [p for p, _ in sorted(h.pcs.items(), key=lambda kv: kv[1])]
-    data = {"v": 1, "bbox": bbox, "cats": cats, "pc": pcs, "streets": streets, "pois": h.pois, "x": cross}
+    drop = sorted(set(w.lower() for w in (reg.get("placeWords") if reg else ["chicago", "il", "illinois"])))
+    data = {"v": 1, "region": reg["id"] if reg else "", "bbox": bbox, "drop": drop, "cats": cats, "pc": pcs, "streets": streets, "pois": h.pois, "x": cross}
     raw = json.dumps(data, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     with open(a.output, "wb") as f:
         f.write(gzip.compress(raw, 9, mtime=0))

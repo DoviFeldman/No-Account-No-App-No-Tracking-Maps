@@ -5,6 +5,8 @@ import sys
 
 out = sys.argv[1] if len(sys.argv) > 1 else "grid.osm"
 W, E, S, N = -87.70, -87.60, 41.85, 41.92
+if len(sys.argv) > 2:   # another place: W,S,E,N
+    W, S, E, N = [float(x) for x in sys.argv[2].split(",")]
 NX, NY = 41, 29               # ~210 m x ~280 m blocks
 nodes, ways = {}, []
 

@@ -1,7 +1,9 @@
 /* GPS Maps - Google-free map + routing web app.
  * MapLibre GL JS + OpenStreetMap vector tiles (OpenFreeMap or self-hosted PMTiles),
- * Photon/Nominatim search, routing in the browser on a prebuilt Chicago road graph
- * (router-worker.js) or on a self-hosted GraphHopper, offline caching via service worker.
+ * on-device search and routing for the city you are in (regions.json: each city has a
+ * search file and a road graph, downloaded only when first used; search-worker.js,
+ * router-worker.js), Photon only as an optional fallback for unknown words, or a
+ * self-hosted GraphHopper; offline caching via service worker.
  * Written as plain ES2017 so it also runs in old Android WebViews (see boot.js).
  * Inside the Android app, location and offline PMTiles come from the native side
  * through window.AndroidBridge (see android/app/src/main/java/.../WebBridge.kt).
@@ -182,6 +184,85 @@
     }
     mapMode = "online";
     return CFG.onlineStyle;
+  }
+
+  // ---------- regions (cities with on-device search and directions) ----------
+  // regions.json lists them. The city you are in is picked from your position (point in its
+  // box/polygon), or by hand in the menu (City). Only that city's files are downloaded: its
+  // search file on the first search, its road graph on the first route.
+  const REGION_KEY = "gpsmaps.region"; // "" = automatic (from your location), else a region id
+  const Regions = { list: [], sizes: {}, active: null, pinned: localStorage.getItem(REGION_KEY) || "", ready: null, outsideShown: false };
+  function regionsReady() {
+    if (Regions.ready) return Regions.ready;
+    Regions.ready = fetch(CFG.regionsUrl || "regions.json")
+      .then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then((j) => { Regions.list = (j && j.regions) || []; })
+      .catch((e) => { console.warn("GPSMAPS regions.json: " + e.message); Regions.list = []; })
+      .then(() => {
+        // file sizes for the City menu (written by CI next to the data files; optional)
+        fetch(dataDir() + "manifest.json").then((r) => (r.ok ? r.json() : null)).then((m) => {
+          if (m && m.regions) Regions.sizes = m.regions;
+        }).catch(() => {});
+        chooseRegion("start");
+        return Regions.list;
+      });
+    return Regions.ready;
+  }
+  function dataDir() { return String(CFG.dataDir || "data/").replace(/\/?$/, "/"); }
+  function regionFile(r, kind) { return dataDir() + r.id + (kind === "graph" ? "-graph.gmg" : "-search.gms"); }
+  function regionById(id) { return Regions.list.filter((r) => r.id === id)[0] || null; }
+  function pointInPolygon(lon, lat, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+      if ((yi > lat) !== (yj > lat) && lon < (xj - xi) * (lat - yi) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  function inRegion(r, lon, lat, margin) {
+    const b = r.bbox, m = margin || 0;
+    if (!(lon >= b[0] - m && lon <= b[2] + m && lat >= b[1] - m && lat <= b[3] + m)) return false;
+    return m > 0 || !r.polygon || pointInPolygon(lon, lat, r.polygon);
+  }
+  function regionAt(lon, lat) {
+    for (let i = 0; i < Regions.list.length; i++) if (inRegion(Regions.list[i], lon, lat)) return Regions.list[i];
+    return null;
+  }
+  function regionNames() { return Regions.list.map((r) => r.name).join(", "); }
+  function availableText() { return "Search and directions are available in: " + regionNames() + "."; }
+  function regionName() { return Regions.active ? Regions.active.name : "this area"; }
+  // automatic: the region of your position (also the last known one); before any position,
+  // the region under the map or the one used last time
+  function chooseRegion(reason) {
+    if (!Regions.list.length) return;
+    let r = null, why = reason;
+    if (Regions.pinned) { r = regionById(Regions.pinned); why = "chosen in the menu"; }
+    if (!r && myLoc) { r = regionAt(myLoc.lon, myLoc.lat); why = "your location"; }
+    else if (!r) {
+      const c = map ? map.getCenter() : { lng: CFG.center[0], lat: CFG.center[1] };
+      r = regionAt(c.lng, c.lat) || regionById(localStorage.getItem("gpsmaps.lastRegion") || "");
+      why = "map position";
+    }
+    setRegion(r, why);
+  }
+  function setRegion(r, why) {
+    const changed = (r ? r.id : null) !== (Regions.active ? Regions.active.id : null);
+    Regions.active = r;
+    if (r) localStorage.setItem("gpsmaps.lastRegion", r.id);
+    $("searchInput").placeholder = r ? "Search " + r.name.replace(/\s*\(.*\)$/, "") : "Search";
+    if (!changed) return;
+    console.log("GPSMAPS region " + (r ? r.id : "none") + " (" + why + ")");
+    LocalSearch.reset();
+    if (!r && myLoc && !Regions.outsideShown) {
+      Regions.outsideShown = true;
+      toast("You are outside the cities this app covers. The map works everywhere. " + availableText(), 9000);
+    }
+    updateDrawerStatus();
+  }
+  function onLocationRegion() {
+    if (!Regions.list.length || Regions.pinned || !myLoc) return;
+    if (Regions.active && inRegion(Regions.active, myLoc.lon, myLoc.lat)) return;
+    chooseRegion("location");
   }
 
   // ---------- map ----------
@@ -517,6 +598,7 @@
     }
     clearTimeout(staleTimer);
     if (fresh) staleTimer = setTimeout(markStale, 31000);
+    onLocationRegion();
     if (!map) return;
     ensurePuck(loc.lon, loc.lat);
     markStale();
@@ -553,6 +635,7 @@
     getState: function () {
       return {
         myLoc, shown, follow, mapMode, cfg: CFG, headingUp,
+        region: Regions.active ? Regions.active.id : null, regionPinned: Regions.pinned || null,
         watch: { id: watchId, high: watchHigh },
         nav: { active: nav.active, step: nav.step, stepCount: nav.steps.length, along: nav.along, total: nav.total,
           remaining: nav.remaining, remainingTime: nav.remainingTime, offRoute: nav.offRoute, rerouting: nav.rerouting,
@@ -647,12 +730,13 @@
   }
 
   // ---------- search ----------
-  // Results are limited to the Chicago routing area and ranked by distance from you
-  // (or from the map centre / downtown when your position is unknown or elsewhere).
-  const AREA = (CFG.searchBbox && CFG.searchBbox.length === 4) ? CFG.searchBbox : [-87.96, 41.62, -87.50, 42.08];
+  // Results are limited to the active city's box and ranked by distance from you (or from
+  // the map centre / the city centre when your position is unknown or elsewhere).
+  function areaBox() { return Regions.active ? Regions.active.bbox : null; }
   function inArea(lon, lat, m) {
+    const A = areaBox();
     m = m || 0;
-    return lon >= AREA[0] - m && lon <= AREA[2] + m && lat >= AREA[1] - m && lat <= AREA[3] + m;
+    return !!A && lon >= A[0] - m && lon <= A[2] + m && lat >= A[1] - m && lat <= A[3] + m;
   }
   function searchOrigin() {
     if (myLoc && inArea(myLoc.lon, myLoc.lat, 0.05)) return { lon: myLoc.lon, lat: myLoc.lat, user: true };
@@ -660,23 +744,33 @@
       const c = map.getCenter();
       if (inArea(c.lng, c.lat) && map.getZoom() > 9) return { lon: c.lng, lat: c.lat, user: false };
     }
-    const b = CFG.biasCenter || [-87.6298, 41.8781];
+    const b = (Regions.active && Regions.active.center) || CFG.center;
     return { lon: b[0], lat: b[1], user: false };
   }
 
-  // ----- local search: the Chicago index (addresses, streets, places) searched on the device -----
+  // ----- local search: the city's index (addresses, streets, places) searched on the device -----
   const LocalSearch = (function () {
-    let worker = null, ready = null, seq = 0, status = "not loaded";
+    let worker = null, ready = null, seq = 0, status = "not loaded", rid = null;
     const pending = {};
+    function reset() {
+      if (worker) worker.terminate();
+      worker = null; ready = null; rid = null; status = "not loaded";
+      Object.keys(pending).forEach((k) => { pending[k].reject(new Error("city changed")); delete pending[k]; });
+    }
     function call(key, msg, transfer, ms) {
       return withTimeout(new Promise((resolve, reject) => { pending[key] = { resolve, reject }; worker.postMessage(msg, transfer || []); }), ms || 30000);
     }
     function load() {
-      if (ready) return ready;
+      const reg = Regions.active;
+      if (!reg) return Promise.reject(new Error("outside the covered cities"));
+      if (ready && rid === reg.id) return ready;
+      if (ready) reset();
+      rid = reg.id;
+      const url = regionFile(reg, "search");
       const t0 = Date.now();
       status = "loading";
-      ready = (async () => {
-        const res = await fetch(CFG.searchIndexUrl || "data/chicago-search.gms");
+      const my = ready = (async () => {
+        const res = await fetch(url);
         if (!res.ok) throw new Error("search data: HTTP " + res.status);
         const buf = await res.arrayBuffer();
         let stats;
@@ -699,28 +793,29 @@
           const loadScript = (src) => new Promise((ok, no) => { const el = document.createElement("script"); el.src = src; el.onload = ok; el.onerror = () => no(new Error("cannot load " + src)); document.head.appendChild(el); });
           if (!window.fflate) await loadScript("vendor/fflate.min.js");
           if (!window.GPSSearch) await loadScript("search-worker.js");
-          stats = window.GPSSearch.load(buf.byteLength ? buf : await (await fetch(CFG.searchIndexUrl || "data/chicago-search.gms")).arrayBuffer());
+          stats = window.GPSSearch.load(buf.byteLength ? buf : await (await fetch(url)).arrayBuffer());
         }
-        status = stats.places + " places, " + stats.addresses + " addresses, " + stats.streets + " streets";
-        console.log("GPSMAPS search index loaded: " + status + " in " + (Date.now() - t0) + " ms" + (worker ? " (worker)" : " (main thread)"));
+        status = reg.name + ": " + stats.places + " places, " + stats.addresses + " addresses, " + stats.streets + " streets";
+        console.log("GPSMAPS search index loaded (" + reg.id + "): " + status + " in " + (Date.now() - t0) + " ms" + (worker ? " (worker)" : " (main thread)"));
         return stats;
       })();
-      ready.catch((e) => { status = "failed: " + e.message; ready = null; });
-      return ready;
+      my.catch((e) => { if (ready === my) { status = "failed: " + e.message; ready = null; } });
+      return my;
     }
     async function search(q, origin) {
+      await regionsReady();
       await load();
       if (worker) { const id = ++seq; return (await call(id, { type: "search", id, q, origin: { lon: origin.lon, lat: origin.lat } })).result; }
       return window.GPSSearch.search(q, origin);
     }
-    return { load, search, status: () => status };
+    return { load, search, reset, status: () => status };
   })();
 
   // ----- online fallback (Photon, Nominatim) -----
   // Only for word queries the local data does not know, never for addresses or numbers,
-  // never when switched off, and with NO location: only the typed words and the fixed
-  // Chicago box from config.js (the same for every user). Results are ranked by distance
-  // here in the browser.
+  // never when switched off, and with NO location: only the typed words and the fixed box of
+  // the active city from regions.json (the same for every user). Results are ranked by
+  // distance here in the browser.
   const ONLINE_KEY = "gpsmaps.onlineSearch";
   function onlineAllowed() { return localStorage.getItem(ONLINE_KEY) !== "0"; }
   function setOnlineAllowed(on) { localStorage.setItem(ONLINE_KEY, on ? "1" : "0"); }
@@ -729,12 +824,13 @@
 
   function searchUrl(q, type, baseUrl) {
     const base = String(baseUrl).replace(/\/+$/, "");
-    if (type === "nominatim") { // no position at all, only the fixed Chicago box
+    const A = areaBox();
+    if (type === "nominatim") { // no position at all, only the fixed box of the city
       const u = /\/search$/.test(base) ? base : base + "/search";
-      const vb = [AREA[0], AREA[3], AREA[2], AREA[1]].join(",");
+      const vb = [A[0], A[3], A[2], A[1]].join(",");
       return u + "?format=jsonv2&addressdetails=1&limit=15&viewbox=" + vb + "&bounded=1&q=" + encodeURIComponent(q);
     }
-    return base + "?limit=20&lang=en&bbox=" + AREA.join(",") + "&q=" + encodeURIComponent(q);
+    return base + "?limit=20&lang=en&bbox=" + A.join(",") + "&q=" + encodeURIComponent(q);
   }
   async function fetchJson(url, signal) {
     const init = { headers: { Accept: "application/json" }, credentials: "omit", referrerPolicy: "no-referrer" };
@@ -861,23 +957,41 @@
         onlineCache[key] = res;
         res.items.forEach((it) => { it.src = "online"; });
         console.log("GPSMAPS search online \"" + q + "\": " + res.items.length + " results in " + (Date.now() - t0) + " ms via " + res.via);
-        render(res.items, res.items.length ? "From online search (" + (res.via === "nominatim" ? "Nominatim" : "Photon") + ")" : "No results in the Chicago area");
+        render(res.items, res.items.length ? "From online search (" + (res.via === "nominatim" ? "Nominatim" : "Photon") + ")" : "No results in the " + regionName() + " area");
       } catch (e) {
         if (my !== seq || (e && e.name === "AbortError")) return;
         render([], "Online search unavailable (" + e.message + "). Press Enter to retry.");
       }
     }
+    function renderOutside() {
+      // outside every covered city: no local data and nothing sent online; offer the cities
+      list.innerHTML = "";
+      list.insertAdjacentHTML("beforeend", '<li class="r-empty">' + esc("You are outside the covered cities. " + availableText()) + "</li>");
+      Regions.list.forEach((r) => {
+        const li = document.createElement("li");
+        li.className = "r-region";
+        li.setAttribute("data-region", r.id);
+        li.innerHTML = '<span class="r-text"><span class="r-name">' + esc(r.name) + '</span><span class="r-sub">Use this city</span></span>';
+        li.addEventListener("click", () => { pinRegion(r.id, true); input.dispatchEvent(new Event("input")); });
+        list.appendChild(li);
+      });
+      list.classList.remove("hidden");
+    }
     async function run(q, explicit, forceOnline) {
       const my = ++seq;
       if (ctrl) ctrl.abort();
+      await regionsReady();
+      if (my !== seq) return;
+      if (!Regions.active) { console.log("GPSMAPS search outside the covered cities \"" + q + "\""); renderOutside(); return; }
+      const where = regionName();
       if (forceOnline) {
         if (onlineAllowed() && wordQuery(q)) return goOnline(q, true, my);
-        return render([], onlineAllowed() ? "Addresses and numbers are only searched in the Chicago data" : "Online search is off (menu \u203a Privacy)");
+        return render([], onlineAllowed() ? "Addresses and numbers are only searched in the " + where + " data" : "Online search is off (menu \u203a Privacy)");
       }
       const o = searchOrigin();
       const t0 = Date.now();
       let local = null, err = null;
-      if (LocalSearch.status() === "loading" || LocalSearch.status() === "not loaded") render([], "Loading Chicago search data\u2026");
+      if (LocalSearch.status() === "loading" || LocalSearch.status() === "not loaded") render([], "Loading " + where + " search data\u2026");
       try { local = await LocalSearch.search(q, o); } catch (e) { err = e; console.warn("GPSMAPS local search: " + e.message); }
       if (my !== seq) return;
       const addressLike = (local && local.addressLike) || looksLikeAddress(q);
@@ -888,13 +1002,13 @@
         render(local.items, null, onlineAllowed() && wordQuery(q) && !addressLike ? q : null);
         return;
       }
-      if (addressLike) { render([], "Address not found in Chicago data"); return; }
-      if (!onlineAllowed()) { render([], (err ? "Search data not available" : "No results in Chicago data") + ". Online search is off (menu \u203a Privacy)."); return; }
-      if (!wordQuery(q)) { render([], "No results in Chicago data"); return; }
-      if (!explicit && (CFG.searchType || "photon") === "nominatim") { render([], "Not in the Chicago data. Press Enter to search online."); return; }
+      if (addressLike) { render([], "Address not found in " + where + " data"); return; }
+      if (!onlineAllowed()) { render([], (err ? "Search data not available" : "No results in " + where + " data") + ". Online search is off (menu \u203a Privacy)."); return; }
+      if (!wordQuery(q)) { render([], "No results in " + where + " data"); return; }
+      if (!explicit && (CFG.searchType || "photon") === "nominatim") { render([], "Not in the " + where + " data. Press Enter to search online."); return; }
       if (!explicit) {
         // not known locally: go online only once the user has stopped typing
-        render([], "Not in the Chicago data \u2013 searching online\u2026");
+        render([], "Not in the " + where + " data \u2013 searching online\u2026");
         await new Promise((r) => setTimeout(r, 700));
         if (my !== seq) return;
       }
@@ -916,7 +1030,7 @@
         if (q.length >= 2 && !parseCoords(q)) run(q, true);
       }
     });
-    input.addEventListener("focus", () => { LocalSearch.load().catch(() => {}); if (extraItems) render([]); });
+    input.addEventListener("focus", () => { regionsReady().then(() => LocalSearch.load()).catch(() => {}); if (extraItems) render([]); });
   }
 
   // ---------- place / pin ----------
@@ -967,8 +1081,13 @@
 
   // ---------- built-in router: prebuilt road graph + A* in a Web Worker ----------
   const Router = (function () {
-    let worker = null, ready = null, seq = 0, status = "not loaded yet";
+    let worker = null, ready = null, seq = 0, status = "not loaded yet", rid = null;
     const pending = {};
+    function reset() {
+      if (worker) worker.terminate();
+      worker = null; ready = null; rid = null;
+      Object.keys(pending).forEach((k) => { pending[k].reject(new Error("city changed")); delete pending[k]; });
+    }
     function text(u) {
       return fetch(u).then((r) => { if (!r.ok) throw new Error(u + ": HTTP " + r.status); return r.text(); });
     }
@@ -1004,13 +1123,19 @@
         worker.postMessage(msg, transfer || []);
       }), timeoutMs || 60000);
     }
-    function load() {
-      if (ready) return ready;
-      status = "loading Chicago road graph…";
+    // one city's road graph in memory at a time: the city of the route
+    function load(reg) {
+      reg = reg || Regions.active;
+      if (!reg) return Promise.reject(new Error(availableText()));
+      if (ready && rid === reg.id) return ready;
+      if (ready) reset();
+      rid = reg.id;
+      const url = regionFile(reg, "graph");
+      status = "loading " + reg.name + " road graph…";
       const t0 = Date.now();
-      ready = (async () => {
-        const res = await fetch(CFG.graphUrl);
-        if (!res.ok) throw new Error("road graph " + CFG.graphUrl + ": HTTP " + res.status);
+      const my = ready = (async () => {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("road graph " + url + ": HTTP " + res.status);
         const buf = await res.arrayBuffer();
         let stats = null;
         try {
@@ -1026,24 +1151,33 @@
           if (!window.GPSRouter) await scriptTag("router-worker.js");
           stats = window.GPSRouter.load(buf);
         }
-        status = "built-in, Chicago graph (" + stats.vertices + " junctions, " + stats.edges + " road segments)";
-        console.log("GPSMAPS graph loaded: " + stats.vertices + " vertices, " + stats.edges + " edges, " +
+        status = "built-in, " + reg.name + " (" + stats.vertices + " junctions, " + stats.edges + " road segments)";
+        console.log("GPSMAPS graph loaded (" + reg.id + "): " + stats.vertices + " vertices, " + stats.edges + " edges, " +
           (buf.byteLength / 1048576).toFixed(1) + " MB in " + (Date.now() - t0) + " ms" + (worker ? " (worker)" : " (main thread)"));
         updateDrawerStatus();
         return stats;
       })();
-      ready.catch((e) => { status = "failed: " + e.message; ready = null; updateDrawerStatus(); });
-      return ready;
+      my.catch((e) => { if (ready === my) { status = "failed: " + e.message; ready = null; } updateDrawerStatus(); });
+      return my;
     }
     async function route(from, to, mode) {
-      await load();
-      if (worker) {
-        const id = ++seq;
-        return (await call(id, { type: "route", id, from, to, mode }, null, 60000)).path;
+      await regionsReady();
+      // the city of the start (or of the destination), else the active one
+      const reg = regionAt(from[0], from[1]) || regionAt(to[0], to[1]);
+      if (!reg) throw new Error("Not in a covered city. " + availableText());
+      await load(reg);
+      try {
+        if (worker) {
+          const id = ++seq;
+          return (await call(id, { type: "route", id, from, to, mode }, null, 60000)).path;
+        }
+        return window.GPSRouter.route(from, to, mode);
+      } catch (e) {
+        if (/outside the routing area/.test(e.message)) e.message += " (" + reg.name + "). " + availableText();
+        throw e;
       }
-      return window.GPSRouter.route(from, to, mode);
     }
-    return { load, route, status: () => status };
+    return { load, route, reset, status: () => status };
   })();
 
   // ---------- directions ----------
@@ -1076,7 +1210,8 @@
     $("fromInput").value = routeFrom ? routeFrom.name : "";
     $("fromInput").placeholder = "Your location";
     $("toInput").value = routeTo ? routeTo.name : "";
-    if (!CFG.routerUrl) Router.load().catch(() => {});
+    // first route in this city: start loading its road graph now
+    if (!CFG.routerUrl && !routeTo && Regions.active) Router.load().catch(() => {});
     if (routeTo) computeRoute(); else { closeSheet(); $("toInput").focus(); }
   }
   function closeDirections() {
@@ -1496,8 +1631,46 @@
   function updateDrawerStatus() {
     const loc = myLoc ? myLoc.lat.toFixed(5) + ", " + myLoc.lon.toFixed(5) + " ±" + Math.round(myLoc.acc || 0) + " m (" + myLoc.source + ")" : "no fix yet";
     const router = CFG.routerUrl ? "GraphHopper " + routerBase() : Router.status();
-    $("drawerStatus").innerHTML = "Map: " + esc(mapMode) + "<br>Routing: " + esc(router) + "<br>Search: " + esc(LocalSearch.status()) +
+    $("miRegion").textContent = "City: " + (Regions.active ? Regions.active.name : "none here") + (Regions.pinned ? "" : " (automatic)");
+    $("drawerStatus").innerHTML = "City: " + esc(Regions.active ? Regions.active.name : "outside the covered cities") +
+      "<br>Map: " + esc(mapMode) + "<br>Routing: " + esc(router) + "<br>Search: " + esc(LocalSearch.status()) +
       (onlineAllowed() ? " + online fallback" : ", online off") + "<br>Location: " + esc(loc);
+  }
+
+  // ---------- City picker ----------
+  function mb(bytes) { return bytes ? (bytes / 1048576).toFixed(1) + " MB" : ""; }
+  function pinRegion(id, fly) {
+    Regions.pinned = id || "";
+    localStorage.setItem(REGION_KEY, Regions.pinned);
+    chooseRegion("menu");
+    const r = Regions.active;
+    if (fly && r && map && (!myLoc || !inRegion(r, myLoc.lon, myLoc.lat))) {
+      setFollow(false);
+      map.jumpTo({ center: r.center, zoom: r.zoom || 12 });
+    }
+  }
+  function openRegions() {
+    closeDrawer();
+    regionsReady().then(() => {
+      const here = myLoc ? regionAt(myLoc.lon, myLoc.lat) : null;
+      const box = $("regionList");
+      box.innerHTML = "";
+      const opts = [{ id: "", name: "Automatic", sub: "From your location" + (myLoc ? ": " + (here ? here.name : "outside the covered cities") : "") }]
+        .concat(Regions.list.map((r) => {
+          const sz = Regions.sizes[r.id] || {};
+          const size = sz.searchBytes || sz.graphBytes ? "Search " + mb(sz.searchBytes) + ", directions " + mb(sz.graphBytes) : "";
+          return { id: r.id, name: r.name, sub: [r.description || "", size, here === r ? "You are here" : ""].filter(Boolean).join(" \u00b7 ") };
+        }));
+      opts.forEach((o) => {
+        const b = document.createElement("button");
+        b.className = "region-opt" + ((Regions.pinned || "") === o.id ? " active" : "");
+        b.setAttribute("data-region", o.id);
+        b.innerHTML = '<span class="ro-name">' + esc(o.name) + '</span><span class="ro-sub">' + esc(o.sub) + "</span>";
+        b.onclick = () => { pinRegion(o.id, true); $("regionDlg").classList.add("hidden"); toast(Regions.active ? "City: " + Regions.active.name : availableText(), 3000); };
+        box.appendChild(b);
+      });
+      $("regionDlg").classList.remove("hidden");
+    });
   }
 
   function openSettings() {
@@ -1567,6 +1740,8 @@
     $("drawerScrim").onclick = closeDrawer;
     $("miOffline").onclick = downloadOffline;
     $("miSettings").onclick = openSettings;
+    $("miRegion").onclick = openRegions;
+    $("regionClose").onclick = () => $("regionDlg").classList.add("hidden");
     $("miAbout").onclick = () => {
       closeDrawer();
       toast("Map data © OpenStreetMap contributors. Tiles: OpenFreeMap / Protomaps. Routing and search: on your device (OpenStreetMap data); online search fallback: Photon / Nominatim. No Google services. See menu › Privacy.", 8000);
@@ -1636,9 +1811,10 @@
   wire();
   updateInstallItem();
   registerSW();
+  regionsReady();
   init().then(startGeolocation).catch((e) => { console.error(e); toast("Map failed to start: " + e.message, 8000); });
-  // Warm up the router in the background so the first route is instant.
-  if (!CFG.routerUrl) setTimeout(() => Router.load().catch((e) => console.warn("router: " + e.message)), 1500);
+  // Nothing city-specific is downloaded at start: the search file on the first search, the
+  // road graph on the first route, and only for the city you are in.
   window.addEventListener("hashchange", () => { if (document.body.classList.contains("map-ready")) applyHashRoute(); });
   if (Native && Native.onWebReady) Native.onWebReady();
 })();

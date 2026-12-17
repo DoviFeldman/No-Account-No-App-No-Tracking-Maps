@@ -1,5 +1,7 @@
 /* Service worker: offline app shell (precached, versioned), cached map tiles/styles/fonts,
- * the road graph, and byte-range serving of a fully downloaded PMTiles region file.
+ * the search file and road graph of each city you have used (cached when first fetched;
+ * other cities are never downloaded), and byte-range serving of a fully downloaded PMTiles
+ * region file.
  * VERSION is replaced by the commit id when the Pages workflow builds the site, so every
  * deploy installs a new worker; the page then offers "A new version is available".
  */
@@ -7,11 +9,11 @@ const VERSION = "dev-3";
 const SHELL = "gpsmaps-shell-" + VERSION;
 const TILES = "gpsmaps-tiles";     // OpenFreeMap tiles/styles/glyphs (cache-first)
 const PMTILES = "gpsmaps-pmtiles"; // whole region .pmtiles files (written by app.js)
-const DATA = "gpsmaps-data";       // road graph + local search index
-const GRAPH = "data/chicago-graph.gmg";
+const DATA = "gpsmaps-data";       // road graphs + local search indexes of the cities you used
 
 const SHELL_FILES = [
   "./", "index.html", "style.css", "app.js", "config.js", "boot.js", "router-worker.js", "search-worker.js", "manifest.webmanifest",
+  "regions.json",
   "vendor/maplibre-gl.js", "vendor/maplibre-gl.css", "vendor/pmtiles.js", "vendor/basemaps.js", "vendor/fflate.min.js",
   "vendor/legacy/maplibre-gl.js", "vendor/legacy/maplibre-gl.css",
   "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-192.png", "icons/maskable-512.png",
@@ -24,11 +26,7 @@ self.addEventListener("install", (e) => {
   e.waitUntil((async () => {
     const cache = await caches.open(SHELL);
     await cache.addAll(SHELL_FILES.map((f) => new Request(f, { cache: "reload" })));
-    // the road graph too, so routing works offline from the first visit (not fatal)
-    try {
-      const data = await caches.open(DATA);
-      if (!(await data.match(GRAPH, { ignoreSearch: true }))) await data.add(GRAPH);
-    } catch (err) { /* graph missing on this deployment */ }
+    // no city data here: each city's files are cached when the app first uses them
     // first install: take over at once; updates wait until the page asks (SKIP_WAITING)
     if (!self.registration.active) await self.skipWaiting();
   })());
@@ -102,7 +100,8 @@ self.addEventListener("fetch", (e) => {
     return;
   }
 
-  // Road graph and search index: serve the cached copy at once and refresh it in the background.
+  // A city's road graph and search index (only cities you used): serve the cached copy at once
+  // and refresh it in the background.
   if (url.origin === self.location.origin && /\/data\/[^/]+\.gm[gs]$/.test(url.pathname)) {
     e.respondWith((async () => {
       const cache = await caches.open(DATA);

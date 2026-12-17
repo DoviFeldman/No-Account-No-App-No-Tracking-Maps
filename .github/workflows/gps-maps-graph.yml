@@ -1,5 +1,7 @@
-# Builds the Chicago road graph used by the in-browser router (gps-maps/web/router-worker.js)
-# and the local search index (gps-maps/web/search-worker.js) from the same OSM extract.
+# Builds, for every city in gps-maps/web/regions.json, the road graph used by the in-browser
+# router (data/<id>-graph.gmg, web/router-worker.js) and the local search index
+# (data/<id>-search.gms, web/search-worker.js) from the same OpenStreetMap extract.
+# One matrix job per city; each uploads the artifact "region-<id>".
 # Called by gps-maps-pages.yml and gps-maps.yml; can also be run by hand.
 name: GPS Maps graph
 
@@ -11,10 +13,30 @@ permissions:
   contents: read
 
 jobs:
-  graph:
-    name: Build Chicago road graph
+  regions:
+    name: List cities
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    outputs:
+      ids: ${{ steps.ids.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ids
+        run: |
+          ids=$(python3 gps-maps/graph/region_tool.py ids)
+          echo "cities: $ids"
+          echo "ids=$ids" >> "$GITHUB_OUTPUT"
+
+  graph:
+    name: Build ${{ matrix.region }}
+    needs: regions
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.regions.outputs.ids) }}
+    env:
+      R: ${{ matrix.region }}
     steps:
       - uses: actions/checkout@v4
 
@@ -36,53 +58,60 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: osm
-          key: gps-maps-osm-chicago-${{ steps.week.outputs.week }}
+          key: gps-maps-osm-${{ matrix.region }}-${{ steps.week.outputs.week }}-${{ hashFiles('gps-maps/web/regions.json') }}
 
-      - name: Download Chicago OSM extract
+      - name: Download and cut the OSM extract
         run: |
           mkdir -p osm
-          if [ -s osm/chicago.osm.pbf ]; then echo "cached"; ls -la osm; exit 0; fi
-          # BBBike's Chicago extract (~ greater Chicago); fall back to Geofabrik Illinois.
-          if curl -fL --retry 3 --retry-delay 10 -A "gps-maps-ci" -o osm/chicago.osm.pbf \
-               https://download.bbbike.org/osm/bbbike/Chicago/Chicago.osm.pbf; then
-            echo "source=bbbike"
-          else
-            rm -f osm/chicago.osm.pbf
-            curl -fL --retry 3 --retry-delay 10 -o osm/chicago.osm.pbf \
-              https://download.geofabrik.de/north-america/us/illinois-latest.osm.pbf
-            echo "source=geofabrik"
+          if [ -s "osm/$R.osm.pbf" ]; then echo "cached: $(cat "osm/$R.osm.pbf.source")"; ls -la osm; exit 0; fi
+          # osmium-tool cuts big state extracts to the city first (faster builds); optional
+          if ! command -v osmium >/dev/null; then
+            (sudo timeout 240 apt-get update -qq && sudo timeout 300 apt-get install -y -qq --no-install-recommends osmium-tool) \
+              || echo "::notice::osmium-tool not installed; the builders clip the whole extract (slower)"
           fi
+          python3 gps-maps/graph/region_tool.py fetch "$R" "osm/$R.osm.pbf"
           ls -la osm
 
-      - name: Build graph
+      - name: Build road graph
         run: |
           mkdir -p out
-          python3 gps-maps/graph/build_graph.py osm/chicago.osm.pbf out/chicago-graph.gmg
-          ls -la out
+          python3 gps-maps/graph/build_graph.py "osm/$R.osm.pbf" "out/$R-graph.gmg" --region "$R"
 
       - name: Test router on the real graph
         run: |
-          # Wicker Park -> Hyde Park, Loop -> Lincoln Park
-          node gps-maps/graph/test/test_router.js out/chicago-graph.gmg -87.6776,41.9088 -87.5966,41.7943
-          node gps-maps/graph/test/test_router.js out/chicago-graph.gmg -87.6298,41.8781 -87.6366,41.9214
-          # Wicker Park -> Millennium Park (destination among park paths)
-          node gps-maps/graph/test/test_router.js out/chicago-graph.gmg -87.6776,41.9088 -87.6226,41.8826
+          if [ -f "gps-maps/tests/regions/$R.json" ]; then
+            node gps-maps/graph/test/test_router.js "out/$R-graph.gmg" --region "$R"
+          else
+            echo "::notice::no gps-maps/tests/regions/$R.json: routing between two points near the centre"
+            c=$(python3 -c "import json,sys; r=[x for x in json.load(open('gps-maps/web/regions.json'))['regions'] if x['id']=='$R'][0]; lo,la=r['center']; print(f'{lo},{la} {lo+0.02},{la+0.015}')")
+            node gps-maps/graph/test/test_router.js "out/$R-graph.gmg" $c
+          fi
 
       - name: Build local search index (addresses, streets, places)
         run: |
-          python3 gps-maps/graph/build_search.py osm/chicago.osm.pbf out/chicago-search.gms
+          python3 gps-maps/graph/build_search.py "osm/$R.osm.pbf" "out/$R-search.gms" --region "$R"
+          printf '{"source": "%s"}\n' "$(cat "osm/$R.osm.pbf.source")" > "out/$R-info.json"
           ls -la out
-          size=$(stat -c %s out/chicago-search.gms)
-          [ "$size" -lt 8000000 ] || { echo "::error::search index too large: $size bytes"; exit 1; }
+          g=$(stat -c %s "out/$R-graph.gmg"); s=$(stat -c %s "out/$R-search.gms")
+          echo "### $R: road graph $((g / 1024)) KB, search $((s / 1024)) KB" >> "$GITHUB_STEP_SUMMARY"
+          [ "$s" -lt 12000000 ] || { echo "::error::search index too large: $s bytes (make the area smaller)"; exit 1; }
+          [ $((g + s)) -lt 15000000 ] || echo "::warning::$R: graph + search = $((g + s)) bytes, more than 15 MB for phones to download"
 
       - name: Test local search on the real index
-        run: node gps-maps/graph/test/test_search.js out/chicago-search.gms
+        run: |
+          if [ -f "gps-maps/tests/regions/$R.json" ]; then
+            node gps-maps/graph/test/test_search.js "out/$R-search.gms" "$R"
+          else
+            echo "::notice::no gps-maps/tests/regions/$R.json: no search checks"
+          fi
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: chicago-graph
+          name: region-${{ matrix.region }}
           path: |
-            out/chicago-graph.gmg
-            out/chicago-search.gms
+            out/${{ matrix.region }}-graph.gmg
+            out/${{ matrix.region }}-search.gms
+            out/${{ matrix.region }}-info.json
           if-no-files-found: error
           retention-days: 30

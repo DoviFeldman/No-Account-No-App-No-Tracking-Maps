@@ -1,5 +1,6 @@
-// Node test for web/search-worker.js:  node test_search.js INDEX.gms [--real]
-// Loads the local search index and checks addresses, chains and places resolve locally.
+// Node test for web/search-worker.js:  node test_search.js INDEX.gms [REGION]
+// Loads a region's search index and checks that its addresses, chains and places
+// (tests/regions/REGION.json, "search") resolve locally.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -10,7 +11,10 @@ require(path.join(web, "search-worker.js"));
 const S = global.GPSSearch;
 const buf = fs.readFileSync(process.argv[2]);
 console.log("index", (buf.length / 1048576).toFixed(2), "MB", JSON.stringify(S.load(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))));
-const here = { lon: -87.6776, lat: 41.9088 }; // Wicker Park
+// checks per region: tests/regions/<region>.json "search"
+const region = process.argv[3] || "chicago";
+const fx = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "tests", "regions", region + ".json"), "utf8")).search;
+const here = { lon: fx.from[0], lat: fx.from[1] };
 let fail = 0;
 function t(q, re, opts) {
   const t0 = Date.now();
@@ -24,26 +28,10 @@ function t(q, re, opts) {
     r.items.slice(0, 5).map((x) => x.name + " [" + x.sub + "] " + Math.round(x.dist) + "m").join(" | "));
   if (!ok) fail++;
 }
-t("Walgreens", /^Walgreens$/, { minN: 3, addr: false });
-t("walg", /^Walgreens$/);
-t("walgrens", /^Walgreens$/);
-t("Millennium Park", /^Millennium Park$/, { addr: false, sub: /Park/ });
-t("233 S Wacker Dr", /^233 S Wacker Dr$/, { addr: true });
-t("233 south wacker drive chicago", /^233 S Wacker Dr$/, { addr: true });
-t("1060 W Addison", /^1060 W Addison St$/, { addr: true });
-t("Willis Tower", /Willis Tower/);
-t("Wrigley Field", /Wrigley Field/);
-t("Starbucks", /Starbucks/);
-t("West North Avenue", /^West North Avenue$/);
-t("Clark and Division", /^N Clark St & W Division St$/);
-t("division & clark", /^W Division St & N Clark St$/);
-t("233 S Wacker Dr, Chicago, IL 60606", /^233 S Wacker Dr$/, { addr: true });
-t("North Ave & Damen", /^W North Ave & N Damen Ave$/);
-t("Home Depot", /^The Home Depot$/);
-t("Mariano's", /^Mariano's Fresh Market$/);
-t("millenium park", /^Millennium Park$/);
-t("wrigley feild", /^Wrigley Field$/);
-t("233 S Wackr Dr", /^233 S Wacker Dr$/, { addr: true });
+for (const [q, re, o] of fx.checks) {
+  const opts = o ? Object.assign({}, o, o.sub ? { sub: new RegExp(o.sub) } : {}) : undefined;
+  t(q, new RegExp(re), opts);
+}
 const none = S.search("99999 Nowhere Blvd", here);
 console.log((none.items.length === 0 && none.addressLike ? "PASS" : "FAIL") + " unknown address -> no results, addressLike: " + JSON.stringify(none).slice(0, 120));
 if (!(none.items.length === 0 && none.addressLike)) fail++;

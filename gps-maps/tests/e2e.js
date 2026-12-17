@@ -619,6 +619,9 @@ function pickDevice(names) {
     await page.click("#arrDone").catch(() => {});
     await page.click("#menuBtn");
     await page.waitForTimeout(400);
+    const srcLink = await evalq(() => { const a = document.getElementById("miSource"); return a ? { href: a.href, target: a.target, vis: a.offsetHeight > 0 } : null; });
+    check("menu has the source-code download link", !!srcLink && srcLink.vis && srcLink.target === "_blank" &&
+      srcLink.href === "https://anonymous.4open.science/r/No-Account-No-App-No-Tracking-Maps-1CF7/", JSON.stringify(srcLink));
     await page.click("#miPrivacy");
     await page.waitForSelector("#privacyDlg:not(.hidden)");
     const privTxt = await page.textContent("#privacyDlg");

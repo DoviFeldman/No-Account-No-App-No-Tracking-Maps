@@ -657,6 +657,8 @@ function pickDevice(names) {
     // ---------- switch the city in the menu ----------
     const other = REGIONS.filter((r) => r.id === FX.switchTo)[0] || REGIONS.filter((r) => r.id !== REGION)[0];
     if (other) {
+      await page.click("#dirClose").catch(() => {}); // the #route= link left the directions panel open
+      await page.waitForTimeout(300);
       const otherFx = JSON.parse(fs.readFileSync(path.join(__dirname, "regions", other.id + ".json"), "utf8")).e2e;
       await page.click("#menuBtn");
       await page.waitForTimeout(400);

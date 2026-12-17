@@ -19,7 +19,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REGIONS_FILE = os.path.join(HERE, "..", "web", "regions.json")
@@ -99,21 +98,15 @@ def header_box(path):
 
 
 def download(url, dest):
-    req = urllib.request.Request(url, headers={"User-Agent": "gps-maps-ci (github actions)"})
-    last = None
-    for attempt in range(3):
-        try:
-            t0 = time.time()
-            with urllib.request.urlopen(req, timeout=120) as r, open(dest, "wb") as f:
-                shutil.copyfileobj(r, f, 1 << 20)
-            print("  downloaded %.1f MB in %.0f s" % (os.path.getsize(dest) / 1e6, time.time() - t0))
-            return True
-        except Exception as e:  # noqa: BLE001
-            last = e
-            print("  attempt %d failed: %s" % (attempt + 1, e))
-            time.sleep(10 * (attempt + 1))
-    print("  giving up on %s (%s)" % (url, last))
-    return False
+    """curl (retries, IPv4/IPv6 fallback); False if the file cannot be had."""
+    t0 = time.time()
+    r = subprocess.run(["curl", "-fL", "--retry", "3", "--retry-delay", "10", "--retry-all-errors", "--connect-timeout", "30",
+                        "-A", "gps-maps-ci (github actions)", "-o", dest, url])
+    if r.returncode != 0 or not os.path.exists(dest) or os.path.getsize(dest) < 1000:
+        print("  giving up on %s (curl exit %d)" % (url, r.returncode))
+        return False
+    print("  downloaded %.1f MB in %.0f s" % (os.path.getsize(dest) / 1e6, time.time() - t0))
+    return True
 
 
 def fetch(rid, out):

@@ -1,5 +1,6 @@
-# Publishes gps-maps/web (plus the Chicago road graph) to GitHub Pages and tests it,
-# first on a local server, then at the live Pages URL.
+# Publishes gps-maps/web (plus each city's road graph and search file) to GitHub Pages and
+# tests it per city, first on a local server, then at the live Pages URL. Runs weekly too,
+# so the OpenStreetMap data of every city is refreshed.
 name: GPS Maps Pages
 
 on:
@@ -11,6 +12,8 @@ on:
       - "gps-maps/tests/**"
       - ".github/workflows/gps-maps-pages.yml"
       - ".github/workflows/gps-maps-graph.yml"
+  schedule:
+    - cron: "17 4 * * 1" # Mondays: fresh OpenStreetMap data
   workflow_dispatch:
 
 permissions:
@@ -19,18 +22,20 @@ permissions:
   id-token: write
 
 concurrency:
-  group: gps-maps-pages
+  group: gps-maps-pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   graph:
     uses: ./.github/workflows/gps-maps-graph.yml
 
-  build:
-    name: Build site + browser test
+  site:
+    name: Assemble site
     needs: graph
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 10
+    outputs:
+      cities: ${{ steps.cities.outputs.ids }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,82 +51,116 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: chicago-graph
+          pattern: region-*
           path: _site/data
+          merge-multiple: true
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install Playwright (Chromium + WebKit)
-        working-directory: gps-maps/tests
+      - name: City data and sizes
+        id: cities
         run: |
-          npm install --no-save playwright@1
-          npx playwright install --with-deps chromium webkit
-
-      - name: Browser tests against a local server (real tiles, search and graph)
-        working-directory: gps-maps/tests
-        run: |
-          python3 -m http.server 8765 --directory "$GITHUB_WORKSPACE/_site" >/dev/null 2>&1 &
-          sleep 1
-          fail=0
-          run() { echo "::group::e2e $1"; if ! env "${@:2}" node e2e.js; then fail=1; echo "::error::e2e $1 failed"; fi; echo "::endgroup::"; }
-          run desktop BASE_URL=http://localhost:8765/ OUT=out-local/desktop DEVICE=desktop PW_CHANNEL=chromium
-          run android BASE_URL=http://localhost:8765/ OUT=out-local/android DEVICE=android PW_CHANNEL=chromium
-          run iphone BASE_URL=http://localhost:8765/ OUT=out-local/iphone DEVICE=iphone
-          # the MapLibre 1.15 engine + built-in style used by old WebViews
-          run legacy "BASE_URL=http://localhost:8765/?legacy=1" OUT=out-local/legacy DEVICE=android
-          exit $fail
-
-      - name: Screenshots to log
-        if: always()
-        env:
-          LOG_CANVAS: "*05-route-quiet-canvas.png"
-        run: bash gps-maps/tests/log-images.sh gps-maps/tests/out-local/desktop gps-maps/tests/out-local/android gps-maps/tests/out-local/iphone gps-maps/tests/out-local/legacy
+          python3 gps-maps/graph/region_tool.py manifest _site/data
+          rm -f _site/data/*-info.json
+          ls -la _site/data
+          echo "ids=$(python3 gps-maps/graph/region_tool.py ids)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
-          name: pages-test-local
-          path: gps-maps/tests/out-local/
-          if-no-files-found: warn
+          name: site
+          path: _site
+          include-hidden-files: true
+          retention-days: 7
 
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
 
-  benchmark:
-    name: Search benchmark (local index vs Photon)
-    needs: graph
+  e2e:
+    name: Browser test ${{ matrix.region }} ${{ matrix.device }}
+    needs: site
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    # informational: a Photon outage must not block the deploy
-    continue-on-error: true
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.site.outputs.cities) }}
+        device: [desktop, android]
+        include:
+          - { region: nj-shore, device: iphone }
+          - { region: nj-shore, device: legacy }
+          - { region: chicago, device: iphone }
+          - { region: nyc, device: legacy }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: chicago-graph
+          name: site
+          path: _site
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Playwright
+        run: bash gps-maps/tests/install-playwright.sh ${{ matrix.device == 'iphone' && 'webkit' || 'chromium' }}
+      - name: Browser test against a local server (real tiles, search and graph)
+        working-directory: gps-maps/tests
+        env:
+          REGION: ${{ matrix.region }}
+          DEVICE: ${{ matrix.device }}
+        run: |
+          python3 -m http.server 8765 --directory "$GITHUB_WORKSPACE/_site" >/dev/null 2>&1 &
+          sleep 1
+          bash run-e2e.sh "http://localhost:8765/" "out/$REGION-$DEVICE"
+      - name: Screenshots to log
+        if: always()
+        env:
+          LOG_CANVAS: "*05-route-quiet-canvas.png"
+        run: bash gps-maps/tests/log-images.sh gps-maps/tests/out/${{ matrix.region }}-${{ matrix.device }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-local-${{ matrix.region }}-${{ matrix.device }}
+          path: gps-maps/tests/out/
+          if-no-files-found: warn
+
+  benchmark:
+    name: Search benchmark ${{ matrix.region }} (local vs Photon)
+    needs: site
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # informational: a Photon outage must not block the deploy
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.site.outputs.cities) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: region-${{ matrix.region }}
           path: gps-maps/web/data
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run ~65 Chicago queries through both
+      - name: Run the city's queries through both
+        env:
+          R: ${{ matrix.region }}
         run: |
-          node gps-maps/tests/search-benchmark.js gps-maps/web/data/chicago-search.gms search-benchmark.md
-          echo "----- BEGIN search-benchmark.md -----"
-          cat search-benchmark.md
-          echo "----- END search-benchmark.md -----"
-          cat search-benchmark.md >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f "gps-maps/tests/regions/$R.json" ]; then echo "no benchmark queries for $R"; exit 0; fi
+          node gps-maps/tests/search-benchmark.js "gps-maps/web/data/$R-search.gms" "search-benchmark-$R.md" "$R"
+          echo "----- BEGIN search-benchmark-$R.md -----"
+          cat "search-benchmark-$R.md"
+          echo "----- END search-benchmark-$R.md -----"
+          cat "search-benchmark-$R.md" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: search-benchmark
-          path: search-benchmark.md
+          name: search-benchmark-${{ matrix.region }}
+          path: search-benchmark-*.md
+          if-no-files-found: ignore
 
   deploy:
     name: Deploy to GitHub Pages
-    needs: build
+    needs: [site, e2e]
     # the github-pages environment only accepts the default branch; other branches stop after the tests
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -145,14 +184,13 @@ jobs:
         run: |
           echo "::error::GitHub Pages could not be enabled or deployed with the workflow token. A repo admin must open Settings > Pages and set Source = GitHub Actions (private repositories need a paid plan; otherwise make the repo public). If the github-pages environment only allows the default branch, add this branch under Settings > Environments > github-pages, or merge to main. Then re-run this workflow."
 
-  verify:
-    name: Verify live Pages URL
-    needs: deploy
+  live-files:
+    name: Verify live Pages URL (files)
+    needs: [site, deploy]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-
       - name: curl checks
         env:
           URL: ${{ needs.deploy.outputs.page_url }}
@@ -164,41 +202,53 @@ jobs:
           done
           curl -fsS "$URL" | grep -q "GPS Maps"
           curl -fsS -o /dev/null -w 'router-worker.js %{http_code} %{size_download} bytes\n' "${URL}router-worker.js"
-          curl -fsS -o /dev/null -w 'graph %{http_code} %{size_download} bytes\n' "${URL}data/chicago-graph.gmg"
-          curl -fsS -o /dev/null -w 'search index %{http_code} %{size_download} bytes\n' "${URL}data/chicago-search.gms"
+          curl -fsS "${URL}regions.json" | python3 -c "import json,sys; print('regions.json:', [r['id'] for r in json.load(sys.stdin)['regions']])"
+          for r in $(python3 -c "import json; print(' '.join(r['id'] for r in json.load(open('gps-maps/web/regions.json'))['regions']))"); do
+            curl -fsS -o /dev/null -w "$r graph %{http_code} %{size_download} bytes\n" "${URL}data/$r-graph.gmg"
+            curl -fsS -o /dev/null -w "$r search %{http_code} %{size_download} bytes\n" "${URL}data/$r-search.gms"
+          done
+          curl -fsS "${URL}data/manifest.json"
           curl -fsS "${URL}manifest.webmanifest" | python3 -c "import json,sys; m=json.load(sys.stdin); print('manifest', m['name'], m['start_url'], m['display'])"
+          # the live site must be this deploy (the service worker carries the commit id)
+          for i in $(seq 1 20); do
+            curl -fsS "${URL}sw.js" | grep -q "^const VERSION = \"${GITHUB_SHA::12}\"" && break
+            echo "waiting for the new version"; sleep 15
+          done
           curl -fsS "${URL}sw.js" | grep -m1 "^const VERSION"
 
+  live-e2e:
+    name: Live test ${{ matrix.region }} ${{ matrix.device }}
+    needs: [site, deploy, live-files]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        region: ${{ fromJSON(needs.site.outputs.cities) }}
+        device: [desktop, android]
+        include:
+          - { region: nj-shore, device: iphone }
+          - { region: nj-shore, device: legacy }
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-
-      - name: Install Playwright (Chromium + WebKit)
-        working-directory: gps-maps/tests
-        run: |
-          npm install --no-save playwright@1
-          npx playwright install --with-deps chromium webkit
-
-      - name: Headless browser tests of the live site
+      - name: Install Playwright
+        run: bash gps-maps/tests/install-playwright.sh ${{ matrix.device == 'iphone' && 'webkit' || 'chromium' }}
+      - name: Browser test of the live site
         working-directory: gps-maps/tests
         env:
+          REGION: ${{ matrix.region }}
+          DEVICE: ${{ matrix.device }}
           URL: ${{ needs.deploy.outputs.page_url }}
-        run: |
-          fail=0
-          run() { echo "::group::e2e $1"; if ! env "${@:2}" node e2e.js; then fail=1; echo "::error::e2e $1 failed"; fi; echo "::endgroup::"; }
-          run desktop "BASE_URL=$URL" OUT=out-live/desktop DEVICE=desktop PW_CHANNEL=chromium
-          run android "BASE_URL=$URL" OUT=out-live/android DEVICE=android PW_CHANNEL=chromium
-          run iphone "BASE_URL=$URL" OUT=out-live/iphone DEVICE=iphone
-          run legacy "BASE_URL=${URL}?legacy=1" OUT=out-live/legacy DEVICE=android
-          exit $fail
-
+        run: bash run-e2e.sh "$URL" "out-live/$REGION-$DEVICE"
       - name: Screenshots to log
         if: always()
-        run: bash gps-maps/tests/log-images.sh gps-maps/tests/out-live/desktop gps-maps/tests/out-live/android gps-maps/tests/out-live/iphone gps-maps/tests/out-live/legacy
-
+        run: bash gps-maps/tests/log-images.sh gps-maps/tests/out-live/${{ matrix.region }}-${{ matrix.device }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pages-test-live
+          name: test-live-${{ matrix.region }}-${{ matrix.device }}
           path: gps-maps/tests/out-live/
           if-no-files-found: warn

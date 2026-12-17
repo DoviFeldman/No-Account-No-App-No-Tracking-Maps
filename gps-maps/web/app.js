@@ -246,7 +246,8 @@
     setRegion(r, why);
   }
   function setRegion(r, why) {
-    const changed = (r ? r.id : null) !== (Regions.active ? Regions.active.id : null);
+    const changed = !Regions.decided || (r ? r.id : null) !== (Regions.active ? Regions.active.id : null);
+    Regions.decided = true;
     Regions.active = r;
     if (r) localStorage.setItem("gpsmaps.lastRegion", r.id);
     $("searchInput").placeholder = r ? "Search " + r.name.replace(/\s*\(.*\)$/, "") : "Search";

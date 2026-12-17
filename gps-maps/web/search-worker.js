@@ -197,11 +197,13 @@
     return t;
   }
   // street-name words the query didn't mention ("Lower", "Service", "Wicker Park"), ignoring N/S/St/Ave
+  // (a street type counts too when the query names one: "1 Wall St" is Wall Street before Wall Street Plaza)
   function extraWords(qt, toks, fuzzy) {
-    var extra = 0;
+    var extra = 0, qType = false;
+    for (var q = 0; q < qt.length; q++) if (TYPES[qt[q]]) qType = true;
     for (var k = 0; k < toks.length; k++) {
       var tk = toks[k];
-      if (DIRS[tk] || TYPES[tk]) continue;
+      if (DIRS[tk] || (TYPES[tk] && !qType)) continue;
       var hit = false;
       for (var m = 0; m < qt.length && !hit; m++) hit = tokMatch(qt[m], tk, fuzzy);
       if (!hit) extra++;

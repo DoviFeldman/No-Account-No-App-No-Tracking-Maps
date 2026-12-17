@@ -1,16 +1,21 @@
-// Headless browser test of the GPS Maps web app.
-//   BASE_URL=http://localhost:8765/ OUT=out DEVICE=desktop|android|iphone node e2e.js
+// Headless browser test of the GPS Maps web app, for one city (region).
+//   BASE_URL=http://localhost:8765/ OUT=out DEVICE=desktop|android|iphone REGION=chicago node e2e.js
+//   REGION   a city from web/regions.json; its test positions and queries are in
+//            tests/regions/REGION.json ("e2e"). The simulated GPS is in that city.
 //   DEVICE   desktop = Chromium 1280x800; android = Chromium emulating a Galaxy S phone;
 //            iphone = WebKit emulating an iPhone (needs `npx playwright install webkit`).
 //   STUB=1   answer OpenFreeMap / Photon / Nominatim requests locally (for sandboxes
 //            without internet); everything else, including the road graph, is real.
 //   Add ?legacy=1 to BASE_URL for the MapLibre 1.15 engine used by old WebViews.
-// Checks: map + location dot, Chicago-only search ranked by distance (place and chain),
+// Checks: map + location dot, the city is detected and only its files are downloaded (search
+// file on the first search, road graph on the first route; no other city's files), city-only
+// search ranked by distance (place, chain, addresses, landmarks),
 // debounced search-as-you-type, routes in all modes, install menu item, page hidden ->
 // GPS watch stopped -> visible -> fresh fix within a second, turn-by-turn navigation fed
 // with simulated GPS at walking and driving speed (camera follows, steps advance, distance
 // left drops, off-route reroute, arrival), last known position after reload, manifest +
-// service worker + offline start (Chromium), and no console errors.
+// service worker + offline start (Chromium), switching the city in the menu, the message
+// outside all cities (desktop), and no console errors.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -22,13 +27,15 @@ const OUT = process.env.OUT || "out";
 const STUB = process.env.STUB === "1";
 const DEVICE = process.env.DEVICE || "android";
 const LEGACY = /[?&]legacy=1/.test(BASE);
-const HERE = { latitude: 41.9088, longitude: -87.6776, accuracy: 25 }; // Wicker Park
-const AREA = [-87.96, 41.62, -87.50, 42.08]; // config.js searchBbox
+const REGION = process.env.REGION || "chicago";
+const FX = JSON.parse(fs.readFileSync(path.join(__dirname, "regions", REGION + ".json"), "utf8")).e2e;
+const HERE = { latitude: FX.here[0], longitude: FX.here[1], accuracy: 25 };
+let AREA = null, REGIONS = [], RNAME = REGION; // from regions.json (loaded from BASE below)
 fs.mkdirSync(OUT, { recursive: true });
 
 const errors = [];
 const logs = [];
-const results = { base: BASE, device: DEVICE, stub: STUB, checks: [] };
+const results = { base: BASE, device: DEVICE, region: REGION, stub: STUB, checks: [] };
 function check(name, ok, detail) {
   results.checks.push({ name, ok: !!ok, detail });
   console.log((ok ? "PASS " : "FAIL ") + name + (detail ? " - " + detail : ""));
@@ -214,7 +221,7 @@ function pickDevice(names) {
     results.deviceName = "Desktop Chromium";
     ctxOpts = { viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 };
   }
-  console.log("device: " + results.deviceName + " (" + browserType.name() + ")" + (LEGACY ? " legacy engine" : ""));
+  console.log("device: " + results.deviceName + " (" + browserType.name() + ")" + (LEGACY ? " legacy engine" : "") + ", city: " + REGION);
   const launch = browserType === pw.chromium
     ? { channel: process.env.PW_CHANNEL || undefined, args: ["--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--force-gpu-mem-available-mb=2048"] }
     : {};
@@ -237,8 +244,13 @@ function pickDevice(names) {
     const f = r.failure() && r.failure().errorText;
     if (f && !/ERR_ABORTED|cancel|abort/i.test(f)) errors.push("requestfailed: " + r.url() + " " + f);
   });
-  const searchRequests = [];
-  page.on("request", (r) => { if (/photon\.komoot\.io|nominatim\.openstreetmap\.org/.test(r.url())) searchRequests.push(r.url()); });
+  const searchRequests = [], dataRequests = [];
+  page.on("request", (r) => {
+    if (/photon\.komoot\.io|nominatim\.openstreetmap\.org/.test(r.url())) searchRequests.push(r.url());
+    const m = /\/data\/([^/?#]+\.gm[gs])(\?|#|$)/.exec(r.url());
+    if (m) dataRequests.push(m[1]);
+  });
+  const otherCityFiles = () => dataRequests.filter((f) => f.indexOf(REGION + "-") !== 0);
 
   async function settle(ms, name) {
     const t0 = Date.now();
@@ -294,6 +306,11 @@ function pickDevice(names) {
   try {
     // ---------- start ----------
     const tStart = Date.now();
+    const rj = await (await context.request.get(new URL("regions.json", BASE).href)).json();
+    REGIONS = rj.regions;
+    const me = REGIONS.filter((r) => r.id === REGION)[0];
+    if (!me) throw new Error("region " + REGION + " is not in regions.json");
+    AREA = me.bbox; RNAME = me.name;
     await page.goto(BASE, { waitUntil: "domcontentloaded" });
     await page.waitForSelector("body.map-ready", { timeout: 60000 });
     check("map loaded", true, ((await waitLog(/GPSMAPS map loaded/, 5000, 0).catch(() => "")) || "") + " in " + (Date.now() - tStart) + " ms");
@@ -306,7 +323,11 @@ function pickDevice(names) {
     check("blue location dot", puckOk && st.shown && Math.abs(st.shown.lat - HERE.latitude) < 1e-5 && Math.abs(st.myLoc.lat - HERE.latitude) < 1e-6,
       JSON.stringify({ lat: st.myLoc.lat, lon: st.myLoc.lon, acc: st.myLoc.acc, follow: st.follow }));
     check("GPS watch running (high accuracy at start)", st.watch.id != null && st.watch.high === true, JSON.stringify(st.watch));
-    await waitLog(/GPSMAPS graph loaded/, 60000, 0).then((l) => check("road graph loaded", true, l), (e) => check("road graph loaded", false, e.message));
+    const regLog = await waitLog(new RegExp("GPSMAPS region " + REGION + " "), 10000, 0).catch((e) => e.message);
+    st = await state();
+    check("city detected from the location: " + REGION, st.region === REGION, regLog);
+    await page.waitForTimeout(2500);
+    check("nothing city-specific downloaded at start (no search file, no road graph)", dataRequests.length === 0, dataRequests.join(", "));
     await shot("01-map-location.png");
 
     // ---------- install menu item ----------
@@ -356,24 +377,27 @@ function pickDevice(names) {
     await page.mouse.up();
     await page.waitForTimeout(1500);
     check("no online search request for empty input or map pan", searchRequests.length === 0, searchRequests.join(" "));
-    await waitLog(/GPSMAPS search index loaded/, 30000, 0).then((l) => check("local search index loaded (lazily, on first search)", true, l),
+    await waitLog(/GPSMAPS search index loaded/, 30000, 0).then((l) => check("local search index loaded (lazily, on first search)",
+      dataRequests.indexOf(REGION + "-search.gms") >= 0 && dataRequests.every((f) => !/\.gmg$/.test(f)), l + "; files: " + dataRequests.join(", ")),
       (e) => check("local search index loaded (lazily, on first search)", false, e.message));
 
     // ---------- search: a place, from the local index ----------
-    let sr = await searchFor("Millennium Park");
-    check("place search: local results, all in the Chicago area, no online request",
+    const placeRe = new RegExp(FX.place[1], "i");
+    let sr = await searchFor(FX.place[0]);
+    check("place search \"" + FX.place[0] + "\": local results, all in the " + RNAME + " area, no online request",
       sr.items.length > 0 && sr.items.every(inArea) && sr.items.every((i) => i.src === "local") && sr.requests.length === 0,
       sr.items.length + " results: " + sr.items.slice(0, 4).map((i) => i.name + " " + i.distLabel).join(" | ") + "; online requests: " + sr.requests.length);
     check("place search: best match first, then nearest first, distance shown",
-      /^millennium park$/i.test(sr.items[0] && sr.items[0].name) && sortedByTierThenDist(sr.items) && sr.items.every((i) => /\d/.test(i.distLabel || "")),
+      placeRe.test(sr.items[0] && sr.items[0].name) && sortedByTierThenDist(sr.items) && sr.items.every((i) => /\d/.test(i.distLabel || "")),
       sr.items.slice(0, 5).map((i) => "t" + i.tier + " " + i.dist + "m").join(", "));
     check("'Search online' row offered for word queries", sr.all.some((i) => /r-online/.test(i.cls)), "");
     await shot("03-search-place.png", true);
 
     // ---------- search: a chain, typed character by character ----------
-    sr = await searchFor("Walgreens", 90);
-    check("chain search: typed letter by letter, local only, zero online requests", sr.requests.length === 0, sr.requests.length + " online requests for 9 keystrokes");
-    check("chain search: several branches, all in Chicago", sr.items.length >= 2 && sr.items.every(inArea) && sr.items.filter((i) => /walgreens/i.test(i.name)).length >= 2,
+    const chainRe = new RegExp(FX.chain[1], "i");
+    sr = await searchFor(FX.chain[0], 90);
+    check("chain search \"" + FX.chain[0] + "\": typed letter by letter, local only, zero online requests", sr.requests.length === 0, sr.requests.length + " online requests for " + FX.chain[0].length + " keystrokes");
+    check("chain search: several branches, all in " + RNAME, sr.items.length >= 2 && sr.items.every(inArea) && sr.items.filter((i) => chainRe.test(i.name)).length >= 2,
       sr.items.length + " results: " + sr.items.slice(0, 5).map((i) => i.name + " " + i.distLabel).join(" | "));
     const dists = sr.items.filter((i) => i.tier === "0").map((i) => +i.dist);
     check("chain search: closest first", dists.length >= 2 && dists.every((d, i) => !i || d >= dists[i - 1]) && dists[0] < 5000,
@@ -381,15 +405,25 @@ function pickDevice(names) {
     await shot("04-search-chain.png", true);
 
     // ---------- addresses: local only, never online ----------
-    for (const [q, re] of [["233 S Wacker Dr", /^233 S(outh)? Wacker Dr/i], ["1060 W Addison", /^1060 W(est)? Addison/i]]) {
+    let nAddr = 0;
+    for (const [q, reS] of FX.addresses) {
+      const re = new RegExp(reS, "i");
       sr = await searchFor(q);
-      check("address \"" + q + "\" resolves locally, zero online requests", sr.items.length && re.test(sr.items[0].name) && sr.items[0].src === "local" && sr.requests.length === 0,
+      check("address/street \"" + q + "\" resolves locally, zero online requests", sr.items.length && re.test(sr.items[0].name) && sr.items[0].src === "local" && sr.requests.length === 0,
         sr.items.slice(0, 3).map((i) => i.name + " (" + i.distLabel + ")").join(" | ") + "; online requests: " + sr.requests.length);
+      if (nAddr++ === 0) await shot("04b-search-address.png", true);
     }
-    await shot("04b-search-address.png", true);
+    for (const [q, lat, lon, tol] of FX.landmarks || []) {
+      sr = await searchFor(q);
+      const top = sr.items[0];
+      const off = top ? distM([top.lon, top.lat], [lon, lat]) : Infinity;
+      check("landmark \"" + q + "\" found locally at the right spot", top && off <= tol && top.src === "local" && sr.requests.length === 0,
+        (top ? top.name + " " + Math.round(off) + " m from the real spot" : "no result") + "; online requests: " + sr.requests.length);
+    }
+    await shot("04c-search-landmark.png", true);
     sr = await searchFor("99999 Nowhere Blvd", 0, /GPSMAPS search local "99999 Nowhere Blvd"/);
     await page.waitForTimeout(1200);
-    check("unknown address: 'Address not found in Chicago data', nothing sent online", /Address not found in Chicago data/.test(sr.note) && searchRequests.length === 0,
+    check("unknown address: 'Address not found in " + RNAME + " data', nothing sent online", sr.note.indexOf("Address not found in " + RNAME + " data") >= 0 && searchRequests.length === 0,
       sr.note + "; total online requests so far: " + searchRequests.length);
 
     // ---------- a word the local data does not know: exactly one online request, coarse position ----------
@@ -400,22 +434,27 @@ function pickDevice(names) {
     const ou = onl[0] ? new URL(onl[0]) : null;
     const dec = (v) => (String(v).split(".")[1] || "").length;
     const params = ou ? Array.from(ou.searchParams.keys()) : [];
-    check("unknown word: exactly one online request, only the words + fixed Chicago box, no location",
+    // the position must not appear anywhere in the request (to 2 decimals, ~1 km)
+    const posRe = new RegExp(Math.abs(HERE.latitude).toFixed(2).replace(".", "\\.") + "|" + Math.abs(HERE.longitude).toFixed(2).replace(".", "\\."));
+    check("unknown word: exactly one online request, only the words + fixed " + RNAME + " box, no location",
       onl.length === 1 && ou && ou.searchParams.get("q") === junk && ou.searchParams.get("bbox") === AREA.join(",") &&
       !params.some((k) => /^(lat|lon|lng|location_bias_scale|zoom|viewbox_center)$/i.test(k)) &&
-      !/41\.9\d|87\.6\d/.test(onl[0].replace(ou.searchParams.get("bbox"), "")),
+      !posRe.test(onl[0].replace(ou.searchParams.get("bbox"), "")),
       onl.map((u) => u.replace(/^.*\?/, "?")).join(" "));
     void dec;
     const onlineCount = searchRequests.length;
 
-    // back to Millennium Park and route to it
-    sr = await searchFor("Millennium Park");
+    // back to the place and route to it
+    sr = await searchFor(FX.place[0]);
     await page.click("#searchResults li[data-dist]");
     await page.waitForSelector("#sheetDir", { timeout: 10000 });
     mark = logs.length;
     await page.click("#sheetDir");
     const q = await waitLog(/GPSMAPS route (ok|failed)/, 60000, mark);
     check("route quiet", /route ok mode=quiet/.test(q), q);
+    const gl = logs.find((l) => /GPSMAPS graph loaded/.test(l)) || "";
+    check("road graph of " + REGION + " loaded on the first route", new RegExp("graph loaded \\(" + REGION + "\\)").test(gl) &&
+      dataRequests.indexOf(REGION + "-graph.gmg") >= 0, gl);
     const steps = await page.$$eval("#stepList li", (lis) => lis.map((l) => l.textContent.trim()));
     check("turn list", steps.length >= 2, steps.length + " steps: " + steps.slice(0, 4).join(" / "));
     const summary = await page.textContent("#sheetBody");
@@ -451,7 +490,7 @@ function pickDevice(names) {
     st = await state();
     check("GPS watch stopped while the page is hidden", g.active === 0 && st.watch.id == null, "active watches=" + g.active);
     check("last position saved for the next start", !!g.saved && Math.abs(JSON.parse(g.saved).lat - HERE.latitude) < 1e-4, g.saved);
-    const fresh = { lat: 41.9105, lon: -87.6745, acc: 6 };
+    const fresh = { lat: FX.fresh[0], lon: FX.fresh[1], acc: 6 };
     await evalq((f) => window.__geo.setLast(f), fresh);
     const tVis = Date.now();
     await evalq(() => window.__vis.show());
@@ -572,6 +611,9 @@ function pickDevice(names) {
     check("after navigation: GPS watch keeps running", st.watch.id != null, JSON.stringify(st.watch));
 
     check("no online search request during routing and navigation", searchRequests.length === onlineCount, (searchRequests.length - onlineCount) + " extra requests");
+    check("only " + REGION + " files downloaded (no other city's data)", otherCityFiles().length === 0 &&
+      dataRequests.indexOf(REGION + "-search.gms") >= 0 && dataRequests.indexOf(REGION + "-graph.gmg") >= 0,
+      Array.from(new Set(dataRequests)).join(", "));
 
     // ---------- online fallback switched off: zero requests ----------
     await page.click("#arrDone").catch(() => {});
@@ -588,7 +630,7 @@ function pickDevice(names) {
     check("Privacy section explains what is sent where; online fallback on by default", privOn && /No location is sent/.test(privTxt) && /OpenFreeMap/.test(privTxt) && /never/i.test(privTxt), privTxt.replace(/\s+/g, " ").slice(0, 100));
     sr = await searchFor("Zzqxwvutk", 0, /GPSMAPS search local "Zzqxwvutk"/);
     await page.waitForTimeout(1500);
-    sr = await searchFor("Walgreens");
+    sr = await searchFor(FX.chain[0]);
     await page.waitForTimeout(500);
     check("online fallback off: zero online requests, local search still works", searchRequests.length === onlineCount && sr.items.length > 0 && !sr.all.some((i) => /r-online/.test(i.cls)),
       (searchRequests.length - onlineCount) + " extra requests; " + sr.items.length + " local results");
@@ -596,7 +638,7 @@ function pickDevice(names) {
 
     // ---------- reload: last known position at once, before any GPS fix ----------
     await evalq(() => sessionStorage.setItem("geoShim", JSON.stringify({ mode: "fake", silent: true })));
-    const far = process.env.FAR_ROUTE || "41.9088,-87.6776;41.7943,-87.5966;quiet";
+    const far = process.env.FAR_ROUTE || FX.farRoute;
     mark = logs.length;
     await page.goto(BASE + "#route=" + far, { waitUntil: "domcontentloaded" });
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -610,6 +652,49 @@ function pickDevice(names) {
     check("route from #route= link", /route ok/.test(l), l);
     await shot("13-route-link.png");
     await evalq(() => sessionStorage.removeItem("geoShim"));
+    check("still only " + REGION + " files downloaded", otherCityFiles().length === 0, Array.from(new Set(dataRequests)).join(", "));
+
+    // ---------- switch the city in the menu ----------
+    const other = REGIONS.filter((r) => r.id === FX.switchTo)[0] || REGIONS.filter((r) => r.id !== REGION)[0];
+    if (other) {
+      const otherFx = JSON.parse(fs.readFileSync(path.join(__dirname, "regions", other.id + ".json"), "utf8")).e2e;
+      await page.click("#menuBtn");
+      await page.waitForTimeout(400);
+      const miText = await page.textContent("#miRegion");
+      await page.click("#miRegion");
+      await page.waitForSelector("#regionDlg:not(.hidden)", { timeout: 5000 });
+      const opts = await page.$$eval("#regionList .region-opt", (b) => b.map((x) => x.getAttribute("data-region") + ": " + x.textContent));
+      await page.waitForTimeout(300);
+      await shot("15-city-picker.png", true);
+      check("City picker lists automatic + every city", opts.length === REGIONS.length + 1 && REGIONS.every((r) => opts.some((o) => o.indexOf(r.id + ":") === 0)),
+        miText + " | " + opts.join(" | ").slice(0, 300));
+      mark = logs.length;
+      const before = dataRequests.length;
+      await page.click('#regionList .region-opt[data-region="' + other.id + '"]');
+      await page.waitForSelector("#regionDlg.hidden", { state: "attached", timeout: 5000 });
+      await page.waitForTimeout(800);
+      st = await state();
+      const cen = await evalq(() => window.__map.getCenter());
+      const ob = other.bbox;
+      check("picking " + other.id + " switches the city and moves the map there", st.region === other.id && st.regionPinned === other.id &&
+        cen.lng >= ob[0] && cen.lng <= ob[2] && cen.lat >= ob[1] && cen.lat <= ob[3], JSON.stringify({ region: st.region, center: cen }));
+      sr = await searchFor(otherFx.chain[0]);
+      const inOther = (it) => it.lon >= ob[0] && it.lon <= ob[2] && it.lat >= ob[1] && it.lat <= ob[3];
+      const newFiles = dataRequests.slice(before);
+      check("search now uses " + other.id + " data (its file downloaded now, results there)",
+        sr.items.length > 0 && sr.items.every(inOther) && newFiles.indexOf(other.id + "-search.gms") >= 0 && newFiles.every((f) => f.indexOf(other.id + "-") === 0),
+        "files: " + newFiles.join(", ") + "; " + sr.items.slice(0, 3).map((i) => i.name + " " + i.distLabel).join(" | "));
+      await shot("16-city-switched.png", true);
+      await page.click("#clearSearch").catch(() => {});
+      await page.click("#menuBtn");
+      await page.waitForTimeout(400);
+      await page.click("#miRegion");
+      await page.waitForSelector("#regionDlg:not(.hidden)", { timeout: 5000 });
+      await page.click('#regionList .region-opt[data-region=""]');
+      await page.waitForTimeout(500);
+      st = await state();
+      check("back to automatic: the city of your location again", st.region === REGION && !st.regionPinned, JSON.stringify({ region: st.region, pinned: st.regionPinned }));
+    }
   } catch (e) {
     failed = true;
     check("scenario completed", false, e.stack || e.message);
@@ -664,8 +749,8 @@ function pickDevice(names) {
       await p2.reload({ waitUntil: "domcontentloaded" });
       const offOk = await p2.waitForFunction(() => window.gpsMaps && window.maplibregl && document.getElementById("topbar") &&
         document.getElementById("topbar").offsetParent, null, { timeout: 20000 }).then(() => true, () => false);
-      const graphOff = await p2.evaluate(() => fetch("data/chicago-graph.gmg").then((r) => r.status + " " + r.headers.get("content-length"), (e) => e.message));
-      check("offline: app shell starts from the cache", offOk, "in " + (Date.now() - tOff) + " ms; graph offline: " + graphOff);
+      const graphOff = await p2.evaluate((f) => fetch(f).then((r) => r.status + " " + r.headers.get("content-length"), (e) => e.message), "data/" + REGION + "-search.gms");
+      check("offline: app shell starts from the cache", offOk, "in " + (Date.now() - tOff) + " ms; search file offline (only if used before): " + graphOff);
       await p2.screenshot({ path: path.join(OUT, "14-offline-shell.png") });
       await ctx2.setOffline(false);
       check("service worker test: no page errors", swErrors.length === 0, swErrors.slice(0, 3).join(" | "));
@@ -673,6 +758,39 @@ function pickDevice(names) {
       check("service worker scenario completed", false, e.stack || e.message);
     }
     await ctx2.close();
+  }
+
+  // ---------- outside every city: the map works, search and directions say where they work ----------
+  if (DEVICE === "desktop" && REGIONS.length) {
+    const ctx3 = await browser.newContext({ viewport: { width: 1000, height: 760 }, serviceWorkers: "block",
+      geolocation: { latitude: 38.95, longitude: -98.4, accuracy: 30 }, permissions: ["geolocation"], locale: "en-US" }); // Kansas
+    if (STUB) await stub(ctx3);
+    const p3 = await ctx3.newPage();
+    const l3 = [], req3 = [];
+    p3.on("console", (m) => l3.push(m.text()));
+    p3.on("pageerror", (e) => errors.push("pageerror (outside): " + e.message));
+    p3.on("request", (r) => { if (/\/data\/[^/]+\.gm[gs]|photon\.komoot|nominatim\.openstreetmap/.test(r.url())) req3.push(r.url()); });
+    try {
+      await p3.goto(BASE, { waitUntil: "domcontentloaded" });
+      await p3.waitForSelector("body.map-ready", { timeout: 60000 });
+      await p3.waitForFunction(() => window.gpsMaps.getState().myLoc && window.gpsMaps.getState().myLoc.source !== "cache", null, { timeout: 20000 });
+      await p3.waitForTimeout(800);
+      const toastTxt = await p3.evaluate(() => { const t = document.getElementById("toast"); return t.classList.contains("hidden") ? "" : t.textContent; });
+      const st3 = await p3.evaluate(() => window.gpsMaps.getState());
+      await p3.screenshot({ path: path.join(OUT, "17-outside-message.png") });
+      check("outside all cities: no city, message lists where search and directions work",
+        st3.region === null && /Search and directions are available in:/.test(toastTxt) && REGIONS.every((r) => toastTxt.indexOf(r.name) >= 0), toastTxt);
+      await p3.click("#searchInput");
+      await p3.fill("#searchInput", "Starbucks");
+      await p3.waitForSelector("#searchResults li.r-region", { timeout: 10000 });
+      const rows = await p3.$$eval("#searchResults li", (lis) => lis.map((l) => l.textContent));
+      await p3.screenshot({ path: path.join(OUT, "18-outside-search.png") });
+      check("outside all cities: search offers the cities, downloads nothing, sends nothing", rows.length === REGIONS.length + 1 && req3.length === 0,
+        rows.join(" | ").slice(0, 300) + "; requests: " + req3.join(" "));
+    } catch (e) {
+      check("outside-all-cities scenario completed", false, e.stack || e.message);
+    }
+    await ctx3.close();
   }
 
   const realErrors = errors.filter((e) => !/favicon/.test(e));

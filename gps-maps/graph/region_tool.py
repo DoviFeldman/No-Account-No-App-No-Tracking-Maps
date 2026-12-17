@@ -119,7 +119,7 @@ def download(url, dest):
 def fetch(rid, out):
     reg = get_region(rid)
     w, s, e, n = reg["bbox"]
-    tmp = out + ".download"
+    tmp = out + ".download.osm.pbf"   # osmium detects the format from the file name
     src = None
     for url in reg["extracts"]:
         print("trying " + url)

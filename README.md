@@ -4,6 +4,7 @@ A Google-Maps-style map that runs in your web browser. No account, no app store,
 It has GPS location, search and turn-by-turn navigation, and it prefers quiet, straight routes.
 
 **Open it:** https://dovifeldman.github.io/No-Account-No-App-No-Tracking-Maps/
+
 **Download the source code (anonymous mirror):** https://anonymous.4open.science/r/No-Account-No-App-No-Tracking-Maps-1CF7/ (also in the app: menu ☰ → *Download the source code*)
 
 (On a phone: open the link, allow location, then menu ☰ → *Install app / Add to Home Screen* if you want an icon.)

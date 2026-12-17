@@ -55,21 +55,34 @@ jobs:
         id: week
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
 
+      # Exact hit: this week's data. Otherwise an older extract is restored and only used if
+      # every download source fails (better week-old data than a failed build).
       - uses: actions/cache@v4
+        id: cache
         with:
           path: osm
           key: gps-maps-osm-${{ matrix.region }}-${{ steps.week.outputs.week }}-${{ hashFiles('gps-maps/web/regions.json') }}
+          restore-keys: gps-maps-osm-${{ matrix.region }}-
 
       - name: Download and cut the OSM extract
+        env:
+          HIT: ${{ steps.cache.outputs.cache-hit }}
         run: |
           mkdir -p osm
-          if [ -s "osm/$R.osm.pbf" ]; then echo "cached: $(cat "osm/$R.osm.pbf.source")"; ls -la osm; exit 0; fi
+          if [ "$HIT" = "true" ] && [ -s "osm/$R.osm.pbf" ]; then echo "cached: $(cat "osm/$R.osm.pbf.source")"; ls -la osm; exit 0; fi
           # osmium-tool cuts big state extracts to the city first (faster builds); optional
           if ! command -v osmium >/dev/null; then
             (sudo timeout 240 apt-get update -qq && sudo timeout 300 apt-get install -y -qq --no-install-recommends osmium-tool) \
               || echo "::notice::osmium-tool not installed; the builders clip the whole extract (slower)"
           fi
-          python3 gps-maps/graph/region_tool.py fetch "$R" "osm/$R.osm.pbf"
+          if ! python3 gps-maps/graph/region_tool.py fetch "$R" "osm/$R.new.osm.pbf"; then
+            if [ -s "osm/$R.osm.pbf" ]; then
+              echo "::warning::$R: no OSM extract could be downloaded; using the older cached one ($(cat "osm/$R.osm.pbf.source"))"
+              exit 0
+            fi
+            exit 1
+          fi
+          mv "osm/$R.new.osm.pbf" "osm/$R.osm.pbf"; mv "osm/$R.new.osm.pbf.source" "osm/$R.osm.pbf.source"
           ls -la osm
 
       - name: Build road graph

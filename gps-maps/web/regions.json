@@ -26,8 +26,8 @@
       "placeWords": ["nj", "jersey", "oakhurst", "deal", "wanamassa", "interlaken", "allenhurst", "eatontown", "neptune", "elberon"],
       "extracts": [
         "https://download.geofabrik.de/north-america/us/new-jersey-latest.osm.pbf",
-        "https://download.openstreetmap.fr/extracts/north-america/us/new_jersey.osm.pbf",
-        "https://download.openstreetmap.fr/extracts/north-america/us/new_jersey-latest.osm.pbf"
+        "https://overpass-api.de/api/map?bbox=-74.10,40.17,-73.96,40.345",
+        "https://overpass.private.coffee/api/map?bbox=-74.10,40.17,-73.96,40.345"
       ]
     },
     {

@@ -112,19 +112,28 @@ def download(url, dest):
 def fetch(rid, out):
     reg = get_region(rid)
     w, s, e, n = reg["bbox"]
-    tmp = out + ".download.osm.pbf"   # osmium detects the format from the file name
-    src = None
-    for url in reg["extracts"]:
-        print("trying " + url)
-        if not download(url, tmp):
-            continue
-        box = header_box(tmp)
-        print("  header box: %s" % box)
-        if box and not (box[0] <= w + 0.002 and box[1] <= s + 0.002 and box[2] >= e - 0.002 and box[3] >= n - 0.002):
-            print("  extract does not cover the region bbox %s, trying the next one" % reg["bbox"])
-            continue
-        src = url
-        break
+    src = tmp = None
+    # Two rounds: download hosts are sometimes unreachable from CI runners for a few minutes.
+    for rnd in range(2):
+        if rnd:
+            print("no extract yet; waiting 90 s and trying all sources again")
+            time.sleep(90)
+        for url in reg["extracts"]:
+            # osmium and pyosmium detect the format from the file name (Overpass answers OSM XML)
+            xml = "overpass" in url or url.endswith(".osm")
+            tmp = out + (".download.osm" if xml else ".download.osm.pbf")
+            print("trying " + url)
+            if not download(url, tmp):
+                continue
+            box = header_box(tmp)
+            print("  header box: %s" % box)
+            if box and not (box[0] <= w + 0.002 and box[1] <= s + 0.002 and box[2] >= e - 0.002 and box[3] >= n - 0.002):
+                print("  extract does not cover the region bbox %s, trying the next one" % reg["bbox"])
+                continue
+            src = url
+            break
+        if src:
+            break
     if not src:
         raise SystemExit("no extract could be downloaded for " + rid)
     if shutil.which("osmium"):
@@ -143,9 +152,17 @@ def fetch(rid, out):
             subprocess.check_call(cmd)
         os.remove(tmp)
         print("cut to the region: %.1f MB" % (os.path.getsize(out) / 1e6))
-    else:
+    elif tmp.endswith(".osm.pbf"):
         os.replace(tmp, out)
         print("osmium tool not installed: keeping the whole extract, the builders clip it")
+    else:  # OSM XML from Overpass, no osmium tool: convert to PBF with pyosmium
+        import osmium
+        wr = osmium.SimpleWriter(out, overwrite=True)
+        for obj in osmium.FileProcessor(tmp):
+            wr.add(obj)
+        wr.close()
+        os.remove(tmp)
+        print("converted to PBF: %.1f MB" % (os.path.getsize(out) / 1e6))
     with open(out + ".source", "w") as f:
         f.write(src + "\n")
     print("source=" + src)

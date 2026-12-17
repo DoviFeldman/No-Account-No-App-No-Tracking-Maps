@@ -1,4 +1,5 @@
-# GPS Maps Android app: build the APK (bundling gps-maps/web + the Chicago road graph),
+# GPS Maps Android app: build the APK (bundling gps-maps/web + every city's road graph and
+# search file, so search and routing work offline in the app),
 # run an emulator smoke test on API 28 and, when it passes, attach the APK to the
 # gps-maps-v0.1 release.
 name: GPS Maps Android
@@ -37,11 +38,17 @@ jobs:
       - uses: actions/checkout@v4
 
       # The web app is the single source: gps-maps/web is packed into the APK assets by
-      # app/build.gradle.kts. The road graph goes into web/data (git-ignored) first.
+      # app/build.gradle.kts. The cities' data go into web/data (git-ignored) first.
       - uses: actions/download-artifact@v4
         with:
-          name: chicago-graph
+          pattern: region-*
           path: gps-maps/web/data
+          merge-multiple: true
+
+      - name: City data and sizes
+        run: |
+          python3 gps-maps/graph/region_tool.py manifest gps-maps/web/data
+          rm -f gps-maps/web/data/*-info.json
 
       - uses: actions/setup-java@v4
         with:
@@ -60,7 +67,9 @@ jobs:
         run: |
           APK=gps-maps/android/app/build/outputs/apk/debug/app-debug.apk
           unzip -l "$APK" > apk-files.txt
-          for f in index.html app.js boot.js router-worker.js vendor/fflate.min.js vendor/legacy/maplibre-gl.js search-worker.js data/chicago-graph.gmg data/chicago-search.gms; do
+          files="index.html app.js boot.js router-worker.js vendor/fflate.min.js vendor/legacy/maplibre-gl.js search-worker.js regions.json data/manifest.json"
+          for r in $(python3 gps-maps/graph/region_tool.py ids | tr -d '[]",'); do files="$files data/$r-graph.gmg data/$r-search.gms"; done
+          for f in $files; do
             grep -q " assets/$f\$" apk-files.txt || { echo "missing assets/$f in APK"; exit 1; }
           done
           grep -E "assets/data/" apk-files.txt
@@ -130,9 +139,9 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: GPS Maps v0.1
           body: |
-            GPS Maps debug APK (Chicago, no Google services). Built from ${{ github.sha }}
+            GPS Maps debug APK (Chicago, NJ Shore, New York; no Google services). Built from ${{ github.sha }}
             (run ${{ github.run_number }}); passed the API 28 emulator smoke test.
             Install on the phone: download `gps-maps-debug.apk`, open it, allow "install unknown apps".
-            Routing works offline on the bundled Chicago road graph; map tiles and search need a connection.
+            Search and routing work offline on the bundled city data (Chicago, NJ Shore, Manhattan + Brooklyn); map tiles need a connection.
           files: gps-maps-debug.apk
           make_latest: "false"

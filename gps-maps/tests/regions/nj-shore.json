@@ -12,7 +12,7 @@
       ["Dunkin", "Dunkin", { "minN": 2 }],
       ["Norwood Ave", "^Norwood Avenue$"],
       ["Monmouth Rd", "^Monmouth Road$"],
-      ["Route 35", "^(Route|State Route|Highway|State Highway) 35$"],
+      ["Route 35", "^(Route|Rt|RT|Rte|NJ|Nj|State Route|Highway|State Highway)[- ]35$"],
       ["399 Monmouth Rd", "Monmouth Rd", { "addr": true }],
       ["190 Norwood Ave", "Norwood Ave", { "addr": true }],
       ["Asbury Park", "Asbury Park"]
@@ -23,7 +23,7 @@
     "fresh": [40.2640, -74.0160],
     "place": ["Monmouth University", "^monmouth university$"],
     "chain": ["Dunkin", "dunkin"],
-    "addresses": [["399 Monmouth Rd", "Monmouth R(oa)?d"], ["190 Norwood Ave", "Norwood Ave"], ["Route 35", "35"]],
+    "addresses": [["399 Monmouth Rd", "Monmouth R(oa)?d"], ["190 Norwood Ave", "Norwood Ave"], ["Route 35", "35$"]],
     "landmarks": [["Asbury Park Convention Hall", 40.2232, -74.0004, 400], ["Ocean Township High School", 40.2500, -74.0430, 1500]],
     "farRoute": "40.2626,-74.0185;40.2970,-73.9881;quiet",
     "switchTo": "chicago"

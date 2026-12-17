@@ -264,8 +264,10 @@
       for (i = 0; i < IDX.pois.length; i++) {
         var p = IDX.pois[i];
         if (chain && (wordPrefix(p.nn, qb) || wordPrefix(p.nb, qb))) {
+          // only the brand matches ("Rebecca Stafford Student Center", brand Monmouth University):
+          // counts as farther than a place that has the name itself
           res.push({ name: p.name, sub: [p.cat, p.addr].filter(Boolean).join(", "), lon: p.lon, lat: p.lat, kind: "place",
-            tier: 0, w: MINOR.test(p.cat) ? 3 : 1 });
+            tier: 0, w: (MINOR.test(p.cat) ? 3 : 1) * (wordPrefix(p.nn, qb) ? 1 : 3) });
           continue;
         }
         var t = tierOf(qn, qt, p.nn, p.nb, p.toks, p.extra, fuzzy, qfull);

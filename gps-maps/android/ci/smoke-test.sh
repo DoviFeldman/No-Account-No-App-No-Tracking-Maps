@@ -2,8 +2,9 @@
 # Emulator smoke test (run by .github/workflows/gps-maps.yml inside android-emulator-runner):
 #   install APK -> launch MainActivity -> inject a GPS fix in Chicago with `adb emu geo fix`
 #   -> assert the native GPS chip shows it, the bundled web app loaded the map, got the fix
-#   (blue dot) and loaded the road graph -> screenshot
-#   -> open a route through the "route" intent extra -> assert the built-in router found it
+#   (blue dot) and picked the Chicago city data -> screenshot
+#   -> open a route through the "route" intent extra -> assert the Chicago road graph was
+#   loaded (only now: city data is loaded on first use) and the built-in router found it
 #   -> screenshot. Screenshots, UI dump and logcat go to $OUT.
 set -uo pipefail
 
@@ -67,10 +68,10 @@ done
 ( for _ in $(seq 1 120); do adb emu geo fix "$LON" "$LAT" 15 8 >/dev/null 2>&1; sleep 2; done ) &
 FEEDER=$!
 
-map=0; dot=0; graph=0; route=0
+map=0; dot=0; graph=0; route=0; city=0
 wait_log "GPSMAPS map loaded" 90 && map=1
 wait_log "GPSMAPS location 41.87500,-87.62500" 60 && dot=1
-wait_log "GPSMAPS graph loaded" 90 && graph=1
+wait_log "GPSMAPS region chicago" 30 && city=1
 # the map canvas must contain more than a background: roads loaded and drawn
 sleep 10 # let the tiles render
 wait_log "GPSMAPS render:" 60
@@ -86,6 +87,7 @@ adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1 && adb shell cat /sdca
 
 echo "== opening route $ROUTE"
 adb shell am start -n "$PKG/.MainActivity" --es route "'$ROUTE'"
+wait_log "GPSMAPS graph loaded (chicago)" 90 && graph=1
 wait_log "GPSMAPS route ok" 90 && route=1
 sleep 6
 adb exec-out screencap -p > "$OUT/02-route.png" || true
@@ -99,12 +101,12 @@ echo "== web console"
 grep -E "GpsMapsWeb" "$OUT/logcat.txt" | tail -40 || true
 grep -E "GpsMaps |chip:|AndroidRuntime" "$OUT/logcat.txt" | tail -10 || true
 
-echo "chip=$chip map=$map render=$render dot=$dot graph=$graph route=$route"
+echo "chip=$chip map=$map render=$render dot=$dot city=$city graph=$graph route=$route"
 if grep -q "FATAL EXCEPTION" "$OUT/logcat.txt"; then
   echo "App crashed:"; grep -A 20 "FATAL EXCEPTION" "$OUT/logcat.txt" | head -40
   exit 1
 fi
-if [ "$chip$map$render$dot$graph$route" = "111111" ]; then
+if [ "$chip$map$render$dot$city$graph$route" = "1111111" ]; then
   echo "SMOKE TEST PASSED"
   exit 0
 fi
